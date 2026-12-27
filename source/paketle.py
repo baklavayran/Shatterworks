@@ -6,7 +6,7 @@ import hashlib, os, re, shutil, subprocess, sys
 
 KOK = os.path.dirname(os.path.abspath(__file__))
 SURUM = re.search(r'SURUM, YAPAN = "([^"]+)"', open(os.path.join(KOK, "kopma_yardimci.py"), encoding="utf-8").read()).group(1)
-MOD = re.search(r'"Shatterworks ([\d.]+) by NC', open(os.path.join(KOK, "eklenti", "script.lua"), encoding="utf-8").read()).group(1)
+MOD = re.search(r'"Shatterworks ([\d.]+(?: hotfix)?) by NC', open(os.path.join(KOK, "eklenti", "script.lua"), encoding="utf-8").read()).group(1)
 BASLIK = """-- Shatterworks %s by NC
 -- Copyright (c) 2026 NC. License: GNU GPL v3, no warranty.
 -- Source code: https://github.com/baklavayran/Shatterworks

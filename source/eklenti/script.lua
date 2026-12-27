@@ -501,15 +501,64 @@ end
 -- Oyunda parcalar arasi carpismayi kapatan komut yok. Onun yerine ilk saniyelerde parcalari biz tasirken
 -- kaba sekillerine (kurelere) bakar, hicbirini otekinin icine sokmaz ve ic iceyken fizige birakmayiz.
 local nobet_son = 0
+local dolacak, govdeler = {}, { tik = -1 }
+local YAVAS = 40          -- oyunun bir karesi bundan uzunsa (ms) halka ici hesabi yapilmaz
+-- Oyuk govdenin (ucak halkasi) ici: kabuk kureleri orayi bos gosterir, ince parca icine girip takili kaliyordu.
+-- En az iki eksende iki yanindan da kabukla cevrili noktalara kure koy.
+local function dolgu_bul(kure)
+	local alt, ust, r = { 1e9, 1e9, 1e9 }, { -1e9, -1e9, -1e9 }, 0
+	for _, q in ipairs(kure) do
+		r = r + q[4] / #kure
+		for k = 1, 3 do alt[k], ust[k] = math.min(alt[k], q[k]), math.max(ust[k], q[k]) end
+	end
+	local g = math.max(r * 1.3, math.max(ust[1] - alt[1], ust[2] - alt[2], ust[3] - alt[3]) / 11)
+	local dolu, az, cok = {}, { {}, {}, {} }, { {}, {}, {} }      -- izgarada kabuk; her eksende sutunun en az ve en cogu
+	for _, q in ipairs(kure) do
+		local n, b = {}, {}
+		for k = 1, 3 do
+			n[k] = math.max(0, math.ceil((q[k] - q[4] * 0.8 - alt[k]) / g))
+			b[k] = math.floor((q[k] + q[4] * 0.8 - alt[k]) / g)
+			if n[k] > b[k] then n[k] = math.floor((q[k] - alt[k]) / g + 0.5) b[k] = n[k] end
+		end
+		for x = n[1], b[1] do for y = n[2], b[2] do for z = n[3], b[3] do
+			dolu[x * 4096 + y * 64 + z] = true
+			local s1, s2, s3 = y * 64 + z, x * 64 + z, x * 64 + y
+			az[1][s1], cok[1][s1] = math.min(az[1][s1] or x, x), math.max(cok[1][s1] or x, x)
+			az[2][s2], cok[2][s2] = math.min(az[2][s2] or y, y), math.max(cok[2][s2] or y, y)
+			az[3][s3], cok[3][s3] = math.min(az[3][s3] or z, z), math.max(cok[3][s3] or z, z)
+		end end end
+	end
+	local l = {}
+	for x = 0, math.floor((ust[1] - alt[1]) / g) do
+		for y = 0, math.floor((ust[2] - alt[2]) / g) do
+			for z = 0, math.floor((ust[3] - alt[3]) / g) do
+				if not dolu[x * 4096 + y * 64 + z] then
+					local s1, s2, s3, n = y * 64 + z, x * 64 + z, x * 64 + y, 0
+					if az[1][s1] and az[1][s1] < x and cok[1][s1] > x then n = n + 1 end
+					if az[2][s2] and az[2][s2] < y and cok[2][s2] > y then n = n + 1 end
+					if az[3][s3] and az[3][s3] < z and cok[3][s3] > z then n = n + 1 end
+					if n >= 2 then
+						l[#l + 1] = { alt[1] + x * g, alt[2] + y * g, alt[3] + z * g, g * 0.6 }
+						if #l >= 40 then return l end
+					end
+				end
+			end
+		end
+	end
+	return l
+end
+
 local TEMASSIZ = 5         -- kopan parcalarin birbirini itmesinin yok sayildigi sure (saniye)
 local function cisim_ekle(id, p, merkez)
 	if not merkez or not p.kure or #p.kure == 0 then return end
-	local c = { id = id, kure = {}, boy = 0, hucre = p.hucre, kirinti = p.kirinti, son = tik + 1200, bak = -99, ilk = {}, izin = {} }
+	local c = { id = id, kure = {}, boy = 0, hucre = p.hucre, kirinti = p.kirinti, son = tik + 1200, bak = -99, ilk = {}, izin = {}, icte = {} }
 	for i, k in ipairs(p.kure) do
 		local q = { (k[1] - merkez[1]) / 4, (k[2] - merkez[2]) / 4, (k[3] - merkez[3]) / 4, k[4] / 4 }
 		c.kure[i] = q
 		c.boy = math.max(c.boy, math.sqrt(q[1] ^ 2 + q[2] ^ 2 + q[3] ^ 2) + q[4])
 	end
+	c.dolgu = {}
+	if not c.kirinti and p.hucre >= 150 and #c.kure >= 8 then dolacak[#dolacak + 1] = c end      -- her karede bir tane hesaplanir
 	c.orta, c.dogum = p.orta, tik
 	if not c.kirinti then nobet_son = tik + TEMASSIZ * 60 end
 	cisimler[id] = c
@@ -526,19 +575,24 @@ local function orta_konum(id, c)
 end
 
 local function cisim_koy(c, m)
-	c.m, c.bak, c.nokta = m, tik, nil
+	c.m, c.bak, c.nokta, c.ic_nokta = m, tik, nil, nil
 end
 
-local function noktalar(c)
-	if not c.nokta then
-		local m, n = c.m, {}
-		for i, q in ipairs(c.kure) do
-			n[i] = { m[1] * q[1] + m[5] * q[2] + m[9] * q[3] + m[13], m[2] * q[1] + m[6] * q[2] + m[10] * q[3] + m[14],
-				m[3] * q[1] + m[7] * q[2] + m[11] * q[3] + m[15], q[4] }
-		end
-		c.nokta = n
+local function dunyaya(m, kure)
+	local n = {}
+	for i, q in ipairs(kure) do
+		n[i] = { m[1] * q[1] + m[5] * q[2] + m[9] * q[3] + m[13], m[2] * q[1] + m[6] * q[2] + m[10] * q[3] + m[14],
+			m[3] * q[1] + m[7] * q[2] + m[11] * q[3] + m[15], q[4] }
 	end
+	return n
+end
+local function noktalar(c)
+	if not c.nokta then c.nokta = dunyaya(c.m, c.kure) end
 	return c.nokta
+end
+local function ic_noktalar(c)
+	if not c.ic_nokta then c.ic_nokta = dunyaya(c.m, c.dolgu) end
+	return c.ic_nokta
 end
 
 -- Cismin en alcak noktasi (dunya yuksekligi)
@@ -548,36 +602,95 @@ local function dip(c)
 	return y
 end
 
--- a, (dx,dy,dz) kadar kayarsa b'nin ne kadar icine girer? Derinlik ve disari yonu
-local function girme(a, b, dx, dy, dz, pay)
-	local en, nx, ny, nz = 0, 0, 0, 0
-	local pb = noktalar(b)
-	for _, p in ipairs(noktalar(a)) do
-		local x, y, z, r = p[1] + dx, p[2] + dy, p[3] + dz, p[4] + pay
-		for i = 1, #pb do
-			local q = pb[i]
-			local ex, ey, ez, t = x - q[1], y - q[2], z - q[3], r + q[4]
-			local u = ex * ex + ey * ey + ez * ez
-			if u < t * t then
-				u = math.sqrt(u)
-				local derin = t - u
-				if derin > en then en = derin end
-				if u < 0.001 then ex, ey, ez, u = 0, 1, 0, 1 end
-				nx, ny, nz = nx + ex / u * derin, ny + ey / u * derin, nz + ez / u * derin
+-- l kurelerinden, m merkezli ve boy yaricapli cisme yetisebilenler
+local function yetisen(l, x, y, z, boy)
+	local n = {}
+	for i = 1, #l do
+		local q = l[i]
+		local ex, ey, ez, t = q[1] - x, q[2] - y, q[3] - z, q[4] + boy
+		if ex * ex + ey * ey + ez * ez < t * t then n[#n + 1] = q end
+	end
+	return n
+end
+
+-- b'nin ici (pb kureleri) a icin dolu sayilsin mi? Icinde dogan parca (koltuk, motor) cikana kadar yalniz kabuga bakar.
+local function ici_dolu(a, b, pa, pb)
+	local s = a.icte[b.id]
+	if s == false then return true end
+	if s and tik < s then return false end               -- az once icerideydi: her karede yeniden bakma
+	for _, p in ipairs(pa) do
+		for _, q in ipairs(pb) do
+			if (p[1] - q[1]) ^ 2 + (p[2] - q[2]) ^ 2 + (p[3] - q[3]) ^ 2 < (p[4] + q[4]) ^ 2 then
+				if s == nil and tik - math.max(a.dogum, b.dolgu_tik) > 30 then a.icte[b.id] = false return true end      -- sonradan girmis
+				a.icte[b.id] = tik + 12
+				return false
 			end
 		end
 	end
+	a.icte[b.id] = false
+	return true
+end
+
+-- a, (dx,dy,dz) kadar kayarsa b'nin ne kadar icine girer? Derinlik ve disari yonu
+local function girme(a, b, dx, dy, dz, pay)
+	local en, nx, ny, nz, top = 0, 0, 0, 0, 0
+	local function bak(pa, pb)
+		for i = 1, #pa do
+			local p = pa[i]
+			local x, y, z, r = p[1] + dx, p[2] + dy, p[3] + dz, p[4] + pay
+			for k = 1, #pb do
+				local q = pb[k]
+				local ex, ey, ez, t = x - q[1], y - q[2], z - q[3], r + q[4]
+				local u = ex * ex + ey * ey + ez * ez
+				if u < t * t then
+					u = math.sqrt(u)
+					local derin = t - u
+					if derin > en then en = derin end
+					if u < 0.001 then ex, ey, ez, u = 0, 1, 0, 1 end
+					top = top + derin
+					nx, ny, nz = nx + ex / u * derin, ny + ey / u * derin, nz + ez / u * derin
+				end
+			end
+		end
+	end
+	local am, bm = a.m, b.m
+	local bx, by, bz, ax, ay, az = bm[13] - dx, bm[14] - dy, bm[15] - dz, am[13] + dx, am[14] + dy, am[15] + dz
+	local pa, pb = yetisen(noktalar(a), bx, by, bz, b.boy + pay), yetisen(noktalar(b), ax, ay, az, a.boy + pay)
+	bak(pa, pb)
+	if kare_ort < YAVAS then
+		if #b.dolgu > 0 and #pa > 0 then
+			local ic = yetisen(ic_noktalar(b), ax, ay, az, a.boy + pay)
+			if #ic > 0 and ici_dolu(a, b, pa, ic) then bak(pa, ic) end
+		end
+		if #a.dolgu > 0 and #pb > 0 then
+			local ic = yetisen(ic_noktalar(a), bx, by, bz, b.boy + pay)
+			if #ic > 0 and ici_dolu(b, a, pb, ic) then bak(ic, pb) end
+		end
+	end
 	local boy = math.sqrt(nx * nx + ny * ny + nz * nz)
+	-- Oyuk govdenin icindeyken itmeler birbirini goturur: eksik kalani b'nin ortasindan disari dogru tamamla
+	local ox, oy, oz = a.m[13] + dx - b.m[13], a.m[14] + dy - b.m[14], a.m[15] + dz - b.m[15]
+	local o = math.sqrt(ox * ox + oy * oy + oz * oz)
+	if o > 0.01 and top > 0 then
+		local k = (top - boy) / o
+		nx, ny, nz = nx + ox * k, ny + oy * k, nz + oz * k
+		boy = math.sqrt(nx * nx + ny * ny + nz * nz)
+	end
 	if boy < 0.0001 then return en, 0, 1, 0 end
 	return en, nx / boy, ny / boy, nz / boy
 end
 
 -- Bu cisme (kayinca) degebilecek otekiler
 local function komsular(c, dx, dy, dz, pay)
+	if govdeler.tik ~= tik then
+		govdeler = { tik = tik }
+		for _, b in pairs(cisimler) do if not b.kirinti then govdeler[#govdeler + 1] = b end end
+	end
 	local l = {}
 	local x, y, z = c.m[13] + dx, c.m[14] + dy, c.m[15] + dz
-	for id, b in pairs(cisimler) do
-		if b ~= c and not b.kirinti and b.m then
+	for i = 1, #govdeler do
+		local b = govdeler[i]
+		if b ~= c and b.m and cisimler[b.id] == b then
 			local t = c.boy + b.boy + pay
 			local ex, ey, ez = x - b.m[13], y - b.m[14], z - b.m[15]
 			if ex * ex + ey * ey + ez * ez < t * t then l[#l + 1] = b end
@@ -600,10 +713,13 @@ local function yeniden(u, x, y, z, vx, vy, vz)
 	u.hiz = math.sqrt(vx * vx + (u.kay and 0 or vy * vy) + vz * vz)
 end
 
+-- Buyuk parca kucuge yol vermez: 3 blokluk bir parca 800 blokluk parcayi baska birinin icinde tutabiliyordu
+local function sayilir(c, b) return b.hucre * 4 >= c.hucre end
+
 -- n noktasina giderken baska parcanin icine girecekse yonunu degistir. Yeni nokta doner.
 local function carpismasiz(u, c, n)
 	local dx, dy, dz = n[1] - c.m[13], n[2] - c.m[14], n[3] - c.m[15]
-	for _, b in ipairs(komsular(c, dx, dy, dz, 0)) do
+	for _, b in ipairs(komsular(c, dx, dy, dz, 0)) do if sayilir(c, b) then
 		local derin, nx, ny, nz = girme(c, b, dx, dy, dz, 0)
 		if not c.izin[b.id] then                       -- yan yana dogdular: ilk degme serbest, yalniz artmasin
 			c.izin[b.id] = u.omur < 0.15 and derin or 0
@@ -634,17 +750,34 @@ local function carpismasiz(u, c, n)
 		else
 			c.izin[b.id] = math.min(c.izin[b.id], derin)
 		end
-	end
+	end end
 	return n
+end
+
+-- Icine girdigi butun komsulardan birlikte uzaklasma yonu: (en derin girme, yon). Yon asagi bakmaz.
+local function ayrilma(c, sinir, buyukler)
+	local en, ex, ey, ez, x, y, z = 0, 0, 0, 0, 0, 0, 0
+	for _, b in ipairs(komsular(c, 0, 0, 0, 0)) do
+		if sayilir(c, b) and (not buyukler or b.hucre > c.hucre or b.hucre == c.hucre and b.id < c.id) then
+			local derin, nx, ny, nz = girme(c, b, 0, 0, 0, 0)
+			if derin > sinir(b) then
+				x, y, z = x + nx * derin, y + ny * derin, z + nz * derin
+				if derin > en then en, ex, ey, ez = derin, nx, ny, nz end
+			end
+		end
+	end
+	if en == 0 then return end
+	if math.sqrt(x * x + y * y + z * z) < 0.3 * en then x, y, z = ex, ey, ez end      -- iki yandan sikismis: en derin olandan cik
+	if y < 0 then y = 0 end                                                          -- yerin icine degil, yana
+	local boy = math.sqrt(x * x + y * y + z * z)
+	if boy < 0.05 * en then return en, 1, 0, 0 end
+	return en, x / boy, y / boy, z / boy
 end
 
 -- Fizige birakmadan once: hala birinin icindeyse disari dogru kaydirilacak yon
 local function sikisik(c, omur)
-	local pay = omur and omur < TEMASSIZ and 0.1 or 0.06      -- sure dolduysa dogustan gelen ortusmeye razi ol
-	for _, b in ipairs(komsular(c, 0, 0, 0, 0)) do
-		local derin, nx, ny, nz = girme(c, b, 0, 0, 0, 0)
-		if derin > (omur and omur < TEMASSIZ and 0 or c.ilk[b.id] or 0) + pay then return derin, nx, math.max(0, ny), nz end
-	end
+	local erken = omur and omur < TEMASSIZ
+	return ayrilma(c, function(b) return erken and 0.1 or (c.ilk[b.id] or 0) + 0.06 end)      -- sure dolduysa dogustan gelen ortusmeye razi ol
 end
 
 -- Oyunun geri ittigi parca baska bir kopan parcaya mi degiyor?
@@ -670,6 +803,7 @@ local function konabilir()
 	return konma.n < KONMA
 end
 local function inis_ekle(id, c, d, x, y, z, deneme)
+	c.inis, c.u, c.d = true, nil, d
 	inisler[#inisler + 1] = { id = id, c = c, d = d, x = x, y = y, z = z, ust = y, en = 0, n = 0, t = 0, deneme = deneme or 0 }
 end
 
@@ -690,6 +824,7 @@ local function inis_tik()
 		local m, ok, ham = orta_konum(n.id, n.c)
 		local bitti = not ok
 		if ok then
+			cisim_koy(n.c, m)
 			etkin = etkin + 1
 			local iz_a = araclar[n.id]
 			if iz_a then iz_a.korumali, iz_a.olay, iz_a.hasar = math.max(iz_a.korumali, tik + 45), nil, {} end
@@ -712,8 +847,19 @@ local function inis_tik()
 					n.t = n.t + 1
 					if n.t >= 3 and dus < math.max(0.001, 0.3 * n.en) then n.n = n.n + 1 else n.n, n.en = 0, math.max(n.en, dus) end
 				end
+				local takili = false
+				if not n.c.kirinti and (n.cikis or 0) < 120 and kare_ort < YAVAS and (n.takili or (tik + n.id) % 4 == 0) then
+					local en, nx, ny, nz = ayrilma(n.c, function() return 0.12 end, true)
+					if en then
+						local a = math.min(0.07, en)
+						n.x, n.y, n.z = n.x + nx * a, n.y + ny * a, n.z + nz * a
+						n.ust, n.n, n.t, n.en, n.cikis, takili = math.max(n.ust, n.y), 0, 0, 0, (n.cikis or 0) + 1, true
+					end
+					n.takili = takili
+				end
 				local hedef = n.y
-				if n.n >= 2 and sifirla and konabilir() then
+				if takili then
+				elseif n.n >= 2 and sifirla and konabilir() then
 					konma.n = konma.n + 1
 					server.resetVehicleState(n.id)
 					bitti, hedef = true, math.max(m[14], n.y) + 0.05      -- degmeden bir onceki yukseklik: ortasi zeminin ustunde kalsin
@@ -732,7 +878,7 @@ local function inis_tik()
 				end
 			end
 		end
-		if bitti then table.remove(inisler, i) else i = i + 1 end
+		if bitti then n.c.inis = nil table.remove(inisler, i) else i = i + 1 end
 	end
 end
 
@@ -889,6 +1035,8 @@ local function agir_tik()
 end
 
 local function ucus_tik()
+	local dol = table.remove(dolacak)
+	if dol and cisimler[dol.id] == dol then dol.dolgu, dol.dolgu_tik, dol.ic_nokta = dolgu_bul(dol.kure), tik, nil end
 	if #ucanlar == 0 and tik > nobet_son then
 		seviye = 0
 		return
@@ -937,19 +1085,21 @@ local function ucus_tik()
 	for id, c in pairs(cisimler) do
 		if tik > c.son then
 			cisimler[id] = nil
-		elseif not (c.u and not c.u.birakildi) and not c.kirinti and tik - c.bak >= (tik - c.dogum < TEMASSIZ * 60 and 3 or 5) then      -- duran parca: arada bir bak
+		elseif not (c.u and not c.u.birakildi) and not c.inis and not c.kirinti and tik - c.bak >= (tik - c.dogum < TEMASSIZ * 60 and 3 or 5) then      -- duran parca: arada bir bak
 			local m, ok, ham = orta_konum(id, c)
 			if ok then cisim_koy(c, m) else cisimler[id] = nil end
 			-- Ilk saniyelerde durmus parcalar da ic ice kalmasin: kucuk olan yavasca disari alinir
-			if ok and c.orta and tik - c.dogum < TEMASSIZ * 60 and tik - c.dogum > 20 and yuklu[id] then
-				local en, nx, ny, nz = 0.12, 0, 0, 0
-				for _, b in ipairs(komsular(c, 0, 0, 0, 0)) do
-					if b.hucre > c.hucre or b.hucre == c.hucre and b.id < id then
-						local derin, x, y, z = girme(c, b, 0, 0, 0, 0)
-						if derin > en then en, nx, ny, nz = derin, x, math.max(0, y), z end
+			local yas = tik - c.dogum
+			if ok and c.orta and yas < TEMASSIZ * (kare_ort < YAVAS and 120 or 60) and yas > 20 and yuklu[id] then
+				local sinir = yas < TEMASSIZ * 60 and 0.12 or 0.25      -- sure dolunca yalniz gercekten ic ice kalanlar
+				local en, nx, ny, nz = ayrilma(c, function() return sinir end, true)
+				if en and c.d then                              -- inmis ince parca: kaldir, disari cikar, yeniden indir
+					if (c.yine or 0) < 2 then
+						c.yine = (c.yine or 0) + 1
+						for i = #inenler, 1, -1 do if inenler[i].id == id then table.remove(inenler, i) end end
+						inis_ekle(id, c, c.d, m[13], m[14] + 0.1, m[15])
 					end
-				end
-				if en > 0.12 then
+				elseif en then
 					local a = math.min(0.15, en)
 					server.moveVehicle(id, konumla(ham, ham[13] + nx * a, ham[14] + ny * a, ham[15] + nz * a))
 					cisim_koy(c, konumla(m, m[13] + nx * a, m[14] + ny * a, m[15] + nz * a))
@@ -1123,7 +1273,7 @@ local function savurma_hesapla(d, m)
 		p.buyuk = i > 1 and p.hucre >= math.max(60, toplam * 0.03)
 		if p.buyuk then
 			local yb = math.sqrt(dis[1] ^ 2 + dis[3] ^ 2)
-			local it = (2.7 + V * 0.11) * (0.6 + 0.8 * p.uzak / uzak) * rast(0.8, 1.2) * g / math.max(yb, 0.2)
+			local it = (2.7 + V * 0.11) * (0.6 + 0.8 * p.uzak / uzak) * rast(0.95, 1.05) * g / math.max(yb, 0.2)
 			v = { d.kalan[1] * 0.9 + dis[1] * it, 0, d.kalan[3] * 0.9 + dis[3] * it }
 		end
 		d.hizlar[i] = v
@@ -2867,7 +3017,7 @@ function onCustomCommand(tam, kisi, yonetici, yetkili, komut, alt)
 	if alt == "status" then
 		yaz("Settings: " .. ayarlar(), kisi)
 		iste("/durum", function()
-			yaz("Shatterworks 1.2 by NC. Helper program connected, ready.", kisi)
+			yaz("Shatterworks 1.2 hotfix by NC. Helper program connected, ready.", kisi)
 			yaz("Temporary files: " .. (sonda.dump and "the mod's dump folder" or "the vehicles folder (the dump folder did not work)"), kisi)
 		end, function(n) yaz(n, kisi) end)
 	elseif alt == "pair" and kalan ~= "" then

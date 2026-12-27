@@ -19,7 +19,7 @@ Crash a vehicle, or hit it with a weapon, and it comes apart block by block. How
 
 Start the helper before you spawn a vehicle. If you restart the helper, spawn your vehicles again.
 
-Addon 1.2 needs `Shatterworks.exe` 1.1 or newer. If you used an older version, close it and download the new one.
+Addon 1.2 and later need `Shatterworks.exe` 1.1 or newer. If you used an older version, close it and download the new one.
 
 ## Features
 
