@@ -1,5 +1,4 @@
 # -*- coding: utf-8 -*-
-# Shatterworks, copyright (c) 2026 NC. SPDX-License-Identifier: GPL-3.0-only
 """Paylasim paketini hazirlar: paket/Steam/Shatterworks (mod) ve paket/GitHub/Shatterworks.exe (yardimci program).
 Yalniz mod:  py -B paketle.py mod
 Kullanim: py -B paketle.py <PyInstaller kurulu python.exe> <gecici klasor>"""
@@ -62,7 +61,7 @@ StringStruct('FileVersion','%s'), StringStruct('ProductName','Shatterworks'), St
 StringStruct('LegalCopyright','Copyright (c) 2026 NC. License: GNU GPL v3.'), StringStruct('OriginalFilename','Shatterworks.exe')])]),
 VarFileInfo([VarStruct('Translation', [1033, 1200])])])""" % (a, b, a, b, SURUM, SURUM))
     subprocess.run([python, "-m", "PyInstaller", "--onefile", "--console", "--noupx", "--clean", "--noconfirm", "--log-level", "WARN", "--optimize", "2",
-                    "--name", "Shatterworks", "--version-file", "surum.txt", "--icon", os.path.join(KOK, "gorsel", "Shatterworks.ico"), "--exclude-module", "ssl", "--exclude-module", "tkinter",
+                    "--name", "Shatterworks", "--version-file", "surum.txt", "--icon", os.path.join(KOK, "gorsel", "Shatterworks.ico"), "--exclude-module", "ssl", "--exclude-module", "_hashlib", "--exclude-module", "tkinter",
                     "--exclude-module", "unittest", "--exclude-module", "pydoc", "--distpath", "cikti", "--workpath", "ara", "--specpath", ".", "Shatterworks.py"],
                    cwd=gecici, check=True)
     exe = os.path.join(github, "Shatterworks.exe")

@@ -14,18 +14,20 @@ Crash a vehicle, or hit it with a weapon, and it comes apart block by block. How
 2. Download `Shatterworks.exe` from the [latest release](../../releases/latest).
 3. Run `Shatterworks.exe` and keep its window open while you play.
 4. Create a new world in Stormworks and enable the **Shatterworks** addon.
-5. Type `?shw status` in the game chat. It should say that the helper is connected.
+5. Type `?shw status` in the game chat. It should say that the helper is connected. (If the game asks for a pairing code, type the one shown in the helper window: `?shw pair ABCD-EFGH`.)
 6. Spawn a vehicle from the workbench and crash it.
 
 Start the helper before you spawn a vehicle. If you restart the helper, spawn your vehicles again.
+
+Addon 1.2 needs `Shatterworks.exe` 1.1 or newer. If you used an older version, close it and download the new one.
 
 ## Features
 
 - Whole blocks break off; no block is cut in half
 - Large hulls can split into sections
-- Shells and explosions break off the blocks around the hit; large explosions can split the vehicle
+- Weapons break off the blocks around the hit; large explosions can split the vehicle (new in 1.2; tried in the game with the rifle so far, other weapons only in simulation)
 - Debris, smoke and fire, depending on the crash and on the fuel or batteries on board
-- Switches and existing damage carry over to the pieces
+- Switches, levers, keypads and existing damage normally keep their values on the wreck (see [Known limits](#known-limits))
 - Works with vehicles you build and save yourself
 - Your original vehicle files are never changed
 
@@ -44,12 +46,31 @@ Start the helper before you spawn a vehicle. If you restart the helper, spawn yo
 | `?shw spawn <vehicle>` | Spawns a saved vehicle | |
 | `?shw drop <vehicle> <meters>` | Drops a saved vehicle from a height | |
 | `?shw clear` | Removes the pieces **and the hidden original vehicle** | |
+| `?shw pair <code>` | Connects to the helper by hand, only if the game asks for it | |
 
 ## What the helper program does
 
 - It reads your saved vehicles and the game's block definitions, and works out which blocks break off.
-- It writes temporary vehicle files whose names start with `_kopma_`, and deletes them again.
+- When a vehicle breaks, it reads the state file the game writes for that vehicle, so that levers can keep their position. It never changes that file.
+- It writes temporary vehicle files into the addon's own `dump` folder (or `data\shatterworks_temp`) and deletes them again. Only if the game cannot read that folder does it use the `vehicles` folder.
 - It only accepts connections from your own computer (`127.0.0.1:8734`) and does not connect to the internet.
+- It does not need administrator rights.
+
+### Your files are safe
+
+The helper never overwrites a file, and it only deletes a file whose name, size and content all match one that it created itself:
+
+- Every temporary file gets a name with a random session ID, such as `_shw_3f9c…_12_kaza.xml`, and is created only if no file with that name exists.
+- Once the file has been created, its name, size and SHA-256 are written to a small log in `data\shatterworks_sessions`. Before deleting a file, the helper checks all of them again. If anything differs, the file is left alone.
+- If the helper is closed unexpectedly, the next start reads that log and removes only the files that pass the same check. A file that was only half written, or that could not be logged, is left in place. If the log cannot be written, the helper window says so.
+
+Versions before 1.1 deleted everything named `_kopma_*.xml*`. If such files are left from an old version, the new one does not touch them; you can delete them yourself.
+
+### The local connection
+
+Each time it starts, the helper makes a new random session key. Every request that does any work must carry it, so the key is part of the requests that the addon sends over the local connection on your own computer; only the two requests used to connect work without it. Normally the addon first gets the key from a short-lived temporary vehicle file, and the helper does not send it as a reply. If that fails and you type `?shw pair` with the code from the helper window, the helper answers the correct code with the key, over the same local connection; the number of tries is limited. Requests from web browsers are refused, all input is checked, and the number of requests is limited.
+
+What this does **not** protect against: a program that already runs under your own Windows account can read your files, including that key file, and could change your vehicles without this helper. No local key can prevent that. The game's addon interface has no encrypted connection or secret storage.
 
 Windows may show a warning because the program is not signed. You can compare your download with the SHA-256 value in `Shatterworks.exe.sha256.txt`:
 
@@ -63,7 +84,10 @@ Get-FileHash .\Shatterworks.exe
 - Tested in single player; multiplayer and dedicated servers have not been tested
 - Vehicles with more than 25,000 blocks or more than 60 separate parts are not supported
 - Wheel and pivot joints do not break
-- Levers, keypads, engine speed and microcontroller memory reset after a break
+- Levers go back to their starting position when an attached extra part breaks together with the main vehicle, or when the game does not write the vehicle's state file in time. At most 200 switched-on buttons are carried over.
+- Engine speed, seat control axes and microcontroller memory reset after a break, so a running engine may have to be started again
+- Pieces that have already broken off do not break again
+- Some small debris can still sink into the ground; most of it is removed automatically
 - After `?reload_scripts`, spawn your vehicles again
 
 ## Troubleshooting
@@ -71,6 +95,9 @@ Get-FileHash .\Shatterworks.exe
 - **"Could not reach the helper program"**: start `Shatterworks.exe`, then type `?shw status`.
 - **"Stormworks was not found"**: paste the game's install folder into the helper window when it asks.
 - **"Could not open port 8734"**: the helper is already running in another window.
+- **"This version of the addon needs Shatterworks.exe 1.1 or newer"**: your helper is outdated. Close it and download the [latest release](../../releases/latest).
+- **"The Shatterworks addon is an old version"**: let Steam update the addon, then create a new world.
+- **"Could not connect to the helper automatically"**: type the pairing code from the helper window: `?shw pair ABCD-EFGH`.
 
 ## Source code
 
@@ -78,9 +105,10 @@ Everything is in the [`source`](source) folder. The code comments are in Turkish
 
 | File | What it is |
 |---|---|
-| `source/kopma_yardimci.py` | The helper program (Python 3.10, standard library only). `Shatterworks.exe` 1.0 is built from this file. |
+| `source/kopma_yardimci.py` | The helper program (Python 3.10, standard library only). `Shatterworks.exe` 1.1 is built from this file. |
 | `source/eklenti/script.lua` | The Stormworks addon. The Workshop version is the same code without comments. |
 | `source/paketle.py` | Builds the addon folder and the `.exe` |
+| `source/sinama/guvenlik.py` | Security tests: file safety and the local connection. They only use temporary folders. |
 
 To run the helper from source instead of using the `.exe`, install Python and run:
 

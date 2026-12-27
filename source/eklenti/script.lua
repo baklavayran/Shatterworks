@@ -1,10 +1,10 @@
--- Shatterworks, copyright (c) 2026 NC. SPDX-License-Identifier: GPL-3.0-only
 -- Shatterworks - Stormworks break-apart mod (oyun tarafi)
 -- Carpmayi olcer, yardimci programa bildirir, donen parcalari eski aracin yerine koyar.
 
 local KAPI = 8734          -- kopma_yardimci.py ile ayni olmali
 local HASAR_ESIGI = 50     -- carpma olmadan (mermi vb.) kopma icin bir noktadaki toplam hasar
 local PATLAMA_ESIGI = 150  -- hasar cok bloga yayildiysa (mermi patlamasi, bomba): 3 karedeki toplam hasar
+local MERMI = 6            -- oyunda olculdu: tufek mermisi 1 hasar, 7 karede bir. Ayni yere bu kadar birikince delik acilir
 local BOMBA = 4000         -- bundan cok toplam hasar araci boler, azi yalniz vurulan yeri koparir
 local BEKLEME = 90         -- yeni dogan aracin korumali suresi (tik, 60 = 1 sn)
 local EN_COK_PARCA = 120   -- dunyada ayni anda duran en cok kopmus parca
@@ -27,14 +27,21 @@ local degisimler = {}      -- suren arac degisimleri
 local taninacak = {}       -- tezgahtan birakilmis, henuz taninmamis araclar
 local hasar_sirasi = {}    -- yeni parcalara yeniden uygulanacak hasarlar
 local yanginlar = {}       -- arac -> bu eklentinin surdurdugu yanginlar
-local sonda = { asama = "bekle", sonraki = 60 }   -- dump klasoru denemesi; .dump = true ise orasi kullanilir
+-- Yardimci programin oturum anahtari: program onu gecici bir arac dosyasindaki dugme adlarina yazar, biz okuruz.
+-- .dump = true ise gecici dosyalar modun kendi klasorunde durur.
+local sonda = { asama = "bekle", sonraki = 60 }
+local anahtar                                            -- her istege eklenir; g_savedata'ya hic yazilmaz
+local anahtarsiz = {}      -- anahtar gelmeden yapilan istekler
+local basladi = false      -- yardimci program bu dunyanin acildigini ogrendi mi
 local silinecek = {}       -- yuklenince gecici dosyasi silinecek araclar
 local en_cok_deneme = 0
 local yolcular = {}        -- enkaza gecirilen, gectigi henuz dogrulanmamis kisiler
 local cisimler = {}        -- yeni kopan parcalarin kaba sekli: ic ice gecmesinler
 local ucanlar = {}         -- havada savrulan parca ve kirintilar
+local yerler = {}          -- yeni kopmalar: duran buyuk parcalardan gercek yer yuksekligi ogrenilir
 local agirlar = {}         -- yeni kopan buyuk parcalar ve govde: yerin altina dusen var mi diye izlenir
 local bekletilen = {}      -- carpmis, parcalari hazirlanan araclar: o arada yere gomulmesinler
+local inisler = {}         -- yere yavasca indirilen kucuk parcalar
 local inenler = {}         -- yeni inen kucuk parcalar: topraga gomulen var mi diye izlenir
 local kirinti_grup = {}    -- dogmus, henuz sacilmamis kirintilar
 local kirinti_liste = {}   -- yerdeki kirintilar, eskiden yeniye
@@ -68,12 +75,20 @@ local function bol(s, ayrac)
 	return t
 end
 
+local function gonder(yol, is, hata, yeniden)
+	sayac = sayac + 1
+	local istek = yol .. (yol:find("?", 1, true) and "&" or "?") .. "n=" .. sayac .. (anahtar and "&k=" .. anahtar or "")
+	bekleyen[istek] = { is = is, hata = hata, son = tik + 600, yol = yol, yeniden = yeniden }
+	server.httpGet(KAPI, istek)
+end
+
 -- Yardimci programa istek; bitince is(alanlar) ya da olmazsa hata(neden) cagrilir
 local function iste(yol, is, hata)
-	sayac = sayac + 1
-	local istek = yol .. (yol:find("?", 1, true) and "&" or "?") .. "n=" .. sayac
-	bekleyen[istek] = { is = is, hata = hata, son = tik + 600 }
-	server.httpGet(KAPI, istek)
+	if anahtar and basladi then return gonder(yol, is, hata) end
+	if yol:find("/rapor", 1, true) == 1 or yol:find("/sil", 1, true) == 1 then return end      -- bekletmeye degmez
+	if sonda.kod and sonda.asama == "bekle" or #anahtarsiz >= 50 then return hata(sonda.neden or "The helper program is not connected yet") end
+	anahtarsiz[#anahtarsiz + 1] = { yol = yol, is = is, hata = hata, son = tik + 600 }
+	if sonda.asama == "bekle" and sonda.neden then sonda.sonraki = tik end      -- program yeni acilmis olabilir: hemen dene
 end
 
 function httpReply(port, istek, yanit)
@@ -84,6 +99,10 @@ function httpReply(port, istek, yanit)
 	local a = bol(tostring(yanit), "|")
 	if a[1] ~= "KOPMA" then
 		b.hata("Could not reach the helper program. Is Shatterworks.exe running? The download link is on the Workshop page. (" .. tostring(yanit):sub(1, 60) .. ")")
+	elseif a[2] == "HATA" and a[3] == "KEY" and not b.yeniden then
+		-- Yardimci program yeniden acilmis: yeni anahtari al, istegi bir kez daha dene
+		if anahtar and istek:find(anahtar, 1, true) then anahtar = nil sonda = { asama = "bekle", sonraki = tik, dump = sonda.dump } end
+		anahtarsiz[#anahtarsiz + 1] = { yol = b.yol, is = b.is, hata = b.hata, son = tik + 600, yeniden = true }
 	elseif a[2] == "HATA" then
 		b.hata(a[3] or "?")
 	else
@@ -133,10 +152,32 @@ local function sil(id)
 	araclar[id], yuklu[id] = nil, nil
 end
 
+-- Yardimci programin bellekte tuttugu araclar. Oyunda hicbir seyin kullanmadigi ad iki bakista ust uste bosta gorulurse biraktirilir.
+local acik_adlar = {}
+local function birak_tik()
+	if tik % 120 ~= 0 or not anahtar then return end
+	local dolu, n = {}, 0
+	for _, a in pairs(araclar) do dolu[a.ad or ""] = true end
+	for _, k in pairs(g_savedata.sakli) do if k.ad then dolu[k.ad] = true end end      -- tezgaha donunce saglam haliyle gerekir
+	for _, d in ipairs(degisimler) do dolu[d.ad or ""] = true end
+	for ad, bos in pairs(acik_adlar) do
+		if dolu[ad] then acik_adlar[ad] = 0
+		elseif bos < 1 then acik_adlar[ad] = bos + 1
+		elseif n < 5 then
+			n = n + 1
+			acik_adlar[ad] = nil
+			iste("/birak?ad=" .. kodla(ad), function() end, function(neden)
+				if tostring(neden):lower():find("busy", 1, true) then acik_adlar[ad] = 0 end      -- sonra yeniden dene
+			end)
+		end
+	end
+end
+
 -- kok: saglam aracin adi, birakildigi yer ve kopan butun parcalari
 local function izle(id, ad, etiket, kok)
+	if ad then acik_adlar[ad] = 0 end
 	araclar[id] = { ad = ad, etiket = etiket, kok = kok or { ad = ad, etiket = etiket, parcalar = {} },
-		toplam = {}, sagir = 0, korumali = tik + BEKLEME, iz = {}, hasar = {}, basim = {} }
+		toplam = {}, sagir = 0, korumali = tik + BEKLEME, iz = {}, hasar = {}, mermi = {}, basim = {} }
 end
 
 local function dogur(kisi, ad, yukseklik)
@@ -222,6 +263,7 @@ local function icindekiler(id)
 end
 
 local function yolcu_ekle(kim, e, pos)
+	for i = #yolcular, 1, -1 do if yolcular[i].kim == kim then table.remove(yolcular, i) end end
 	server.setSeated(kim, e, pos.x, pos.y, pos.z)
 	yolcular[#yolcular + 1] = { kim = kim, arac = e, x = pos.x, y = pos.y, z = pos.z, bas_tik = tik, son = tik + 60, deneme = 1 }
 end
@@ -615,6 +657,85 @@ end
 
 -- Yer yuksekligini soran komut yok: tepeye dogru ucan ya da devrilen govdeyle asagi tasinan kucuk parca topragin
 -- icinde kalirsa altindan denize kadar dusuyor. Dusmeye devam edeni enkazin yanina, yerin ustune geri koy.
+
+-- Oyunda olculdu: her kare tasinan parca yine de dusme hizi biriktirir (2 sn'de 16 m/s), birakilinca ince zeminin
+-- icinden gecer; setVehiclePos hizi geri verir. O yuzden ufak parca yere degene kadar biz indiririz: her karede
+-- koydugumuz yerden ne kadar dustugune bakilir, dusmuyorsa altinda bir sey vardir. Orada hizi silinip birakilir.
+-- Kirintinin birikmis hizi inmeden once de silinir ve yarim saniyede bir yeniden silinir: hizli parcayi (6 m/s) zemin
+-- durduramiyor, yalniz yavaslatiyor. Hizi silinen parca oyunda 11 kare kadar donuk kalir; o sirada temas aranmaz.
+local KONMA, INIS_COK = 3, 80
+local konma = { tik = 0, n = 0 }
+local function konabilir()
+	if konma.tik ~= tik then konma.tik, konma.n = tik, 0 end
+	return konma.n < KONMA
+end
+local function inis_ekle(id, c, d, x, y, z, deneme)
+	inisler[#inisler + 1] = { id = id, c = c, d = d, x = x, y = y, z = z, ust = y, en = 0, n = 0, t = 0, deneme = deneme or 0 }
+end
+
+-- Inen parca, yakinda durmus buyuk parcalarin yamac payiyla da cok altina indiyse zaten yerin altindan baslamistir
+local function yerin_altinda(n)
+	local yakin, uzak
+	for _, o in pairs(n.d.durmus or {}) do
+		local u = math.sqrt((o.x - n.x) ^ 2 + (o.z - n.z) ^ 2)
+		if u < 40 and o.y > 2.5 and (not yakin or o.y < yakin) then yakin, uzak = o.y, u end
+	end
+	return yakin and n.y < yakin - 1.2 - 0.5 * uzak
+end
+
+local function inis_tik()
+	local etkin, i = 0, 1
+	while i <= #inisler do
+		local n = inisler[i]
+		local m, ok, ham = orta_konum(n.id, n.c)
+		local bitti = not ok
+		if ok then
+			etkin = etkin + 1
+			local iz_a = araclar[n.id]
+			if iz_a then iz_a.korumali, iz_a.olay, iz_a.hasar = math.max(iz_a.korumali, tik + 45), nil, {} end
+			if etkin > INIS_COK then                       -- sirasini havada beklesin
+				if (tik + n.id) % 2 == 0 then server.moveVehicle(n.id, konumla(ham, ham[13] + n.x - m[13], ham[14] + n.y - m[14], ham[15] + n.z - m[15])) end
+				n.son = nil
+			else
+				local sifirla = n.c.kirinti or n.deneme > 0      -- kirinti olmayanin ici var: yalniz zemini bir kez gectiyse sifirla
+				if sifirla and (not n.sil or n.akis and tik - n.akis >= 14 and n.n == 0) then
+					if konabilir() then
+						konma.n = konma.n + 1
+						server.resetVehicleState(n.id)
+						n.sil, n.akis, n.en, n.n, n.t = tik, nil, 0, 0, 0
+					end
+				elseif sifirla and not n.akis then           -- donuk: cozulup dusmeye baslamasini bekle
+					if n.y - m[14] > 0.002 and n.son == tik - 1 then n.akis = tik
+					elseif tik - n.sil > 30 then n.n = 2 end     -- hic dusmuyor: zaten bir seyin ustunde
+				elseif n.son == tik - 1 then
+					local dus = n.y - m[14]
+					n.t = n.t + 1
+					if n.t >= 3 and dus < math.max(0.001, 0.3 * n.en) then n.n = n.n + 1 else n.n, n.en = 0, math.max(n.en, dus) end
+				end
+				local hedef = n.y
+				if n.n >= 2 and sifirla and konabilir() then
+					konma.n = konma.n + 1
+					server.resetVehicleState(n.id)
+					bitti, hedef = true, math.max(m[14], n.y) + 0.05      -- degmeden bir onceki yukseklik: ortasi zeminin ustunde kalsin
+				elseif n.n >= 4 and not sifirla then
+					bitti, hedef = true, m[14] + 0.01      -- hizini zemin zaten soguruyor; durumu sifirlanmasin
+				elseif n.y < 0.2 or n.y < n.ust - 8 or (tik + n.id) % 15 == 0 and yerin_altinda(n) then       -- deniz ya da ucurum: kendi dussun
+					bitti = true
+				elseif n.n == 0 and (n.akis or not sifirla) then
+					n.y = n.y - (n.y > n.ust - 1.5 and 0.05 or 0.08)
+					hedef = n.y
+				end
+				n.son = tik
+				server.moveVehicle(n.id, konumla(ham, ham[13] + n.x - m[13], ham[14] + hedef - m[14], ham[15] + n.z - m[15]))
+				if bitti then
+					inenler[#inenler + 1] = { id = n.id, d = n.d, x = n.x, z = n.z, yer = n.n >= 2 and hedef or nil, bak = tik + 40, son = tik + 900, deneme = n.deneme }
+				end
+			end
+		end
+		if bitti then table.remove(inisler, i) else i = i + 1 end
+	end
+end
+
 local function kurtar_tik()
 	for i = #inenler, 1, -1 do
 		local n = inenler[i]
@@ -626,39 +747,104 @@ local function kurtar_tik()
 			else
 				local y, hiz = m[14], n.y and (m[14] - n.y) * 60 / (tik - n.yt) or 0
 				n.y, n.yt, n.bak = y, tik, tik + (n.y and 25 or 5)
-				local g = cisimler[d.idler[1]]
-				if g and g.m and d.enkaz_tik ~= tik then
-					local gm, var = orta_konum(d.idler[1], g)
-					if var then
-						cisim_koy(g, gm)
-						d.enkaz, d.enkaz_tik = { gm[13], gm[15], g.boy }, tik
-						d.yer = math.min(d.yer or d.zemin, d.yerde and math.max(dip(g), d.zemin + (d.alcalma or 0)) or dip(g))
+				-- En guvenilir yer olcusu: yakinda durmus buyuk parcalarin alti. Ust uste yigilan olabilir, en alcagina bak.
+				-- Denizde duranlar cogunluktaysa parca da gercekten denize dusmustur.
+				local yakin, uzak, kara = nil, 1e9, 0
+				for _, o in pairs(d.durmus or {}) do
+					local u = math.sqrt((o.x - m[13]) ^ 2 + (o.z - m[15]) ^ 2)
+					if u < 40 then
+						kara = kara + (o.y > 2.5 and 1 or -1)
+						if o.y > 2.5 and (not yakin or o.y < yakin.y) then yakin, uzak = o, u end
 					end
 				end
-				local yer = d.yer or d.zemin
-				-- Deniz kiyisinda karisma: orada batan parca gercekten suya dusmustur
-				if yer and d.enkaz and yer > 2.5 and y < yer - 2.5 and (hiz < -3 or y < 1.5) then
+				if kara < 0 then yakin = nil end
+				-- Deniz kiyisinda karisma: orada batan parca gercekten suya dusmustur. Yokus asagi giden de alcalir.
+				local fark = yakin and yakin.y - y or 0
+				local yer = n.yer or yakin and yakin.y
+				if n.yer and c.kirinti and math.abs(y - n.yer) < 0.3 and math.abs(hiz) < 0.3 and not n.saglam then
+					n.saglam, d.saglam = true, d.saglam or {}
+					if #d.saglam < 20 then d.saglam[#d.saglam + 1] = { m[13], y, m[15] } end
+				end
+				if c.kirinti and n.deneme >= 2 and yer and y < yer - 0.7 and hiz < -2 then
+					local s = d.saglam and #d.saglam > 0 and d.saglam[math.random(1, #d.saglam)]
+					table.remove(inenler, i)
+					if s and n.deneme < 4 then                 -- burada tutunamiyor: yerde durdugu gorulen bir kirintinin yanina
+						d.kurtarilan = (d.kurtarilan or 0) + 1
+						inis_ekle(n.id, c, d, s[1] + rast(-0.6, 0.6), s[2] + 0.5, s[3] + rast(-0.6, 0.6), n.deneme + 1)
+					elseif n.deneme >= 4 then                  -- yine olmadi: yerin altinda dolasmasin
+						d.batan_silinen = (d.batan_silinen or 0) + 1
+						cisimler[n.id] = nil
+						for j = #kirinti_liste, 1, -1 do if kirinti_liste[j] == n.id then table.remove(kirinti_liste, j) end end
+						sil(n.id)
+					else
+						inis_ekle(n.id, c, d, n.x, yer + 0.8, n.z, n.deneme + 1)
+					end
+				else
+				if n.yer and y < n.yer - 0.7 and hiz < -2 and n.deneme < 4 then       -- degdigi yerin icinden gecti: oradan yeniden indir
+					d.kurtarilan = (d.kurtarilan or 0) + 1
+					inis_ekle(n.id, c, d, n.x, n.yer + 0.5, n.z, n.deneme + 1)
+					table.remove(inenler, i)
+				elseif yakin and fark > 1.2 and (n.deneme < 4 and hiz < -3 and fark > 0.5 * uzak or n.deneme < 4 and y < 1.5 and fark > 0.3 * uzak or n.deneme < 4 and n.asagi and fark > 0.7 * uzak) then
 					n.deneme = n.deneme + 1
-					local ex, ez = n.x - d.enkaz[1], n.z - d.enkaz[2]
-					local uz = math.sqrt(ex * ex + ez * ez)
+					local ex, ez = m[13] - yakin.x, m[15] - yakin.z
 					local kx, kz = rast(-1, 1), rast(-1, 1)
-					if uz > 0.5 then kx, kz = ex / uz, ez / uz end
+					if uzak > 0.5 and n.deneme < 3 then kx, kz = ex / uzak, ez / uzak end
 					for k = 1, 6 do
-						local a, r = rast(-0.35, 0.35) * k, math.min(uz, d.enkaz[3] * 0.6 + rast(1, 7)) + 0.5 * k
-						if n.deneme > 1 then r = d.enkaz[3] * 0.5 + rast(0.5, 3) + 0.5 * k end
+						local a, r = rast(-0.35, 0.35) * k, math.min(uzak, yakin.boy * 0.6 + rast(1, 7)) + 0.5 * k
+						if n.deneme > 1 then r = yakin.boy * 0.5 + rast(0.5, 3) + 0.5 * k end
 						local ca, sa = math.cos(a), math.sin(a)
-						local h = konumla(m, d.enkaz[1] + (kx * ca - kz * sa) * r, yer + c.boy + (n.deneme > 1 and 1.5 + r * 0.6 or 0.8 + r * 0.1), d.enkaz[2] + (kx * sa + kz * ca) * r)
+						local h = konumla(m, yakin.x + (kx * ca - kz * sa) * r, yakin.y + c.boy + 0.5 + n.deneme * 0.5 + r * 0.1 * n.deneme, yakin.z + (kx * sa + kz * ca) * r)
 						cisim_koy(c, h)
 						if k == 6 or not sikisik(c, 0) then
-							local iz_a = araclar[n.id]
-							if iz_a then iz_a.korumali, iz_a.olay, iz_a.hasar = math.max(iz_a.korumali, tik + 45), nil, {} end
-							server.moveVehicle(n.id, konumla(ham, ham[13] + h[13] - m[13], ham[14] + h[14] - m[14], ham[15] + h[15] - m[15]))
+							inis_ekle(n.id, c, d, h[13], h[14], h[15], n.deneme)
 							break
 						end
 					end
 					d.kurtarilan = (d.kurtarilan or 0) + 1
-					n.y, n.bak = nil, tik + 40
-					if n.deneme >= 3 then table.remove(inenler, i) end
+					table.remove(inenler, i)
+				else
+					n.asagi = yakin and fark > 1.2
+				end
+				end
+			end
+		end
+	end
+end
+
+-- Buyuk parcalar yerin ustunde durur (oyun onlari topraktan disari iter). Duranlarin altindaki yukseklik gercek yerdir;
+-- kopma aninda arac topraga saplanmissa basta tahmin edilen yer cok asagida kalmis olabilir.
+local function durmus_tik()
+	for i = #yerler, 1, -1 do
+		local d = yerler[i]
+		if tik > d.yer_son then
+			table.remove(yerler, i)
+		elseif tik % 6 == 0 then
+			d.durmus = d.durmus or {}
+			local en
+			for k, e in ipairs(d.idler) do
+				local c = cisimler[e]
+				if c and c.m and (k == 1 or c.hucre > 40) and yuklu[e] and not (c.u and not c.u.birakildi and not c.u.kay) then
+					if tik - c.bak > 5 then
+						local m, ok = orta_konum(e, c)
+						if ok then cisim_koy(c, m) end
+					end
+					local m, o = c.m, c.onceki
+					local yol = o and math.sqrt((m[13] - o[1]) ^ 2 + (m[14] - o[2]) ^ 2 + (m[15] - o[3]) ^ 2) or 9
+					-- yatayda biz surukluyor olabiliriz: yerde kayan da sayilir, dusen ya da ziplayan sayilmaz
+					local dik = o and math.abs(m[14] - o[2]) or 9
+					c.sakin = dik < 0.12 and yol < 4 and (c.sakin or 0) + 1 or 0
+					c.onceki = { m[13], m[14], m[15] }
+					d.durmus[e] = c.sakin >= 2 and { x = m[13], y = dip(c) + 0.1, z = m[15], boy = c.boy } or nil
+					if d.durmus[e] and d.durmus[e].y > 2.5 and (not en or d.durmus[e].y < en) then en = d.durmus[e].y end
+				else
+					d.durmus[e] = nil
+				end
+			end
+			-- Hala ucan parcalar da yeni yeri bilsin: toprak altinda ucan hemen yukari cikar
+			if en and d.zemin and en > d.zemin + 0.4 and en < d.zemin + 12 then
+				d.zemin, d.alcalma = en, 0
+				for _, u in ipairs(ucanlar) do
+					if u.d == d and not u.kay and u.taban then u.taban = math.max(u.taban, en + 0.4) end
 				end
 			end
 		end
@@ -875,9 +1061,13 @@ local function ucus_tik()
 			elseif c then
 				if ara > 1 or (tik + i) % 2 == 0 or u.omur < 0.2 then n = carpismasiz(u, c, n) end
 			end
-			if bitti then
+			local ince = c and not u.kay and (ufak or c.hucre <= 60)
+			if bitti and ince then
+				if sikisik(c, 0) then u.d.icice = (u.d.icice or 0) + 1 end
+				inis_ekle(u.id, c, u.d, x, math.max(y, u.taban + (u.d.alcalma or 0)) + 0.4, z)
+				table.remove(ucanlar, i)
+			elseif bitti then
 				u.birakildi = { x, y, z }
-				if c and not u.kay and (ufak or c.hucre <= 60) then inenler[#inenler + 1] = { id = u.id, d = u.d, x = x, z = z, bak = tik + 40, son = tik + 420, deneme = 0 } end
 				if c and sikisik(c, 0) then u.d.icice = (u.d.icice or 0) + 1 end
 			else
 				local h = konumla(m, n[1], n[2], n[3])
@@ -982,6 +1172,8 @@ local function kirinti_hazirla(d, m)
 	end
 end
 
+-- Olculdu: govdenin altindan hesaplanan yer gercek zeminden 0.1-0.6 m asagida cikar; ortasi zeminin altina inen parca batar
+local KIRINTI_YER = 0.65
 local function kirinti_tik()
 	for i = #kirinti_grup, 1, -1 do
 		local g = kirinti_grup[i]
@@ -996,8 +1188,8 @@ local function kirinti_tik()
 			for j, e in ipairs(g.idler) do
 				local h = g.hazir[(j - 1) % #g.hazir + 1]
 				cisim_ekle(e, { hucre = 1, kirinti = true, kure = { { 0, 0, 0, 0.6 } } }, { 0, 0, 0 })
-				if g.d.zemin then h.bas[2] = math.max(h.bas[2], g.d.zemin + 0.4) end       -- govdenin altindan cikan yere saplanmasin
-				firlat(e, h.bas, h.v, math.max(g.d.taban + 0.15, (g.d.zemin or -math.huge) + 0.4), g.d)
+				if g.d.zemin then h.bas[2] = math.max(h.bas[2], g.d.zemin + KIRINTI_YER) end       -- govdenin altindan cikan yere saplanmasin
+				firlat(e, h.bas, h.v, math.max(g.d.taban + 0.15, (g.d.zemin or -math.huge) + KIRINTI_YER), g.d)
 				kirinti_liste[#kirinti_liste + 1] = e
 				g.d.kok.parcalar[#g.d.kok.parcalar + 1] = e
 			end
@@ -1286,6 +1478,25 @@ local function beklet_tik()
 	end
 end
 
+-- Gaz kolunun degerini oyun yalnizca kendi durum dosyasina yaziyor, onu da arac bosaltilirken. Kopacagi kesinlesen
+-- araci oldugu yerde bir an yeniden yukletip dosyayi yazdiririz (2 kare; hizi ve durumu korunur, oturanlar geri oturtulur).
+local function kol_yazdir(id, a)
+	if not a or a.bagli or not yuklu[id] or not server.getVehicleSimulating(id) then return 0 end
+	local m, ok = server.getVehiclePos(id)
+	if not ok then return 0 end
+	local bilgi, gecen = server.getVehicleComponents(id), {}
+	a.oturanlar = {}
+	for _, k in pairs(bilgi and bilgi.components and bilgi.components.seats or {}) do
+		if k.seated_id and k.seated_id > 0 and k.pos and not gecen[k.seated_id] and kisinin_araci(k.seated_id) == id then
+			gecen[k.seated_id] = true
+			a.oturanlar[#a.oturanlar + 1] = { kim = k.seated_id, pos = k.pos }
+		end
+	end
+	a.yeniden = tik
+	server.setVehiclePos(id, m)
+	return id
+end
+
 local function vur(id, siddet, yon, vuruslar, ilk, isabet)
 	local a = araclar[id]
 	if not a or a.mesgul then return end
@@ -1313,24 +1524,34 @@ local function vur(id, siddet, yon, vuruslar, ilk, isabet)
 	local yol = string.format("/vur?ad=%s&s=%.2f&esik=%.2f&yon=%.3f,%.3f,%.3f&v=%s",
 		kodla(a.ad), siddet, isabet and 4 or g_savedata.esik, yon[1], yon[2], yon[3], table.concat(v, "_")) .. "&guc=" .. (isabet and isabet.guc or g_savedata.guc) .. "&kir=" .. g_savedata.kirinti * (a.kok.ek and 0.1 or isabet and isabet.kir or 1) .. dugme_eki(id, es) .. dump_eki() .. (a.kanit or "") .. (#es > 0 and string.format("&esneme=%.2f&es=", a.bag_en or 0) .. table.concat(es_ad, ",") or "")
 	a.kanit = nil
-	iste(yol, function(c)
+	if #es == 0 and not a.bagli then yol = yol .. "&kol=1" end
+	local yanit, olmadi
+	yanit = function(c)
+		if c[2] == "KOL" then return iste(string.format("/kol?ad=%s&durum=%.0f", kodla(a.ad), kol_yazdir(id, araclar[id])), yanit, olmadi) end
 		suren_vurma = math.max(0, suren_vurma - 1)
 		if c[2] == "PARCA" then
+			if c[7] then acik_adlar[c[7]] = 0 end
 			degisim_baslat(id, c, siddet, zaman)
 		else
 			es_birak(es)
 			bekletilen[id] = nil
 			if not araclar[id] then return end
 			a.mesgul, a.korumali = false, tik + 30
+			if isabet then
+				a.zor = (a.zor or 0) + 1
+				a.kok.mermi_son = tik + (a.zor > 6 and 1800 or 30)      -- hic kopmuyorsa bir sure ugrasma
+			end
 			if (#vuruslar > 0 or not ilk) and not isabet and not a.kok.ek then yaz(string.format("Crash %.1f m/s: the hull held", siddet)) end
 		end
-	end, function(n)
+	end
+	olmadi = function(n)
 		suren_vurma = math.max(0, suren_vurma - 1)
 		es_birak(es)
 		bekletilen[id] = nil
 		if araclar[id] then a.mesgul, a.korumali = false, tik + 300 end
 		yaz(n)
-	end)
+	end
+	iste(yol, yanit, olmadi)
 end
 
 local function vurma_tik()
@@ -1343,14 +1564,16 @@ local function vurma_tik()
 	end
 end
 
--- Son 30 tikteki hasari noktalara topla, en cok hasar alan once
-local function hasar_topla(a)
+-- Oyun hasari, arac yavaslamadan bir iki kare once bildirebiliyor: isabet kararindan once carpma mi diye bu kadar bekle
+local CARPMA_PAYI = 5
+-- Son 30 tikteki hasari noktalara topla, en cok hasar alan once (yas: bundan yeni olanlari katma)
+local function hasar_topla(a, yas)
 	local t, liste = {}, {}
 	for i = #a.hasar, 1, -1 do
 		local h = a.hasar[i]
 		if h.tik < tik - 30 then
 			table.remove(a.hasar, i)
-		else
+		elseif h.tik <= tik - (yas or 0) then
 			local k = h.x .. "," .. h.y .. "," .. h.z
 			if not t[k] then
 				t[k] = { x = h.x, y = h.y, z = h.z, miktar = 0 }
@@ -1366,8 +1589,39 @@ end
 -- Son 3 karede bir anda gelen toplam hasar (yerde surtunme hasari zamana yayilir, patlama yayilmaz)
 local function ani_hasar(a)
 	local toplam = 0
-	for _, h in ipairs(a.hasar) do if h.tik >= tik - 3 then toplam = toplam + h.miktar end end
+	for _, h in ipairs(a.hasar) do if h.tik >= tik - 3 - CARPMA_PAYI and h.tik <= tik - CARPMA_PAYI then toplam = toplam + h.miktar end end
 	return toplam
+end
+
+-- Son 3 saniyede ayni bolgeye gelen mermiler: { x, y, z, miktar } ya da nil. Surtunme ve degme sayilmaz:
+-- onlar bir karede cok noktaya ya da ardi ardina her karede hasar verir, mermi araliklidir.
+-- Yanan aracta yangin da araliklarla hasar verir ama her noktaya tek tek; mermi ayni noktaya pes pese gelir (tufek 7 karede bir).
+local function mermi_topla(a, yaniyor)
+	local kare, son = {}, nil
+	for i = #a.mermi, 1, -1 do
+		local h = a.mermi[i]
+		if h.tik < tik - 180 then table.remove(a.mermi, i) else kare[h.tik] = (kare[h.tik] or 0) + 1 end
+	end
+	local tekrar, onceki = {}, {}
+	if yaniyor then
+		for _, h in ipairs(a.mermi) do
+			local k = h.x .. "," .. h.y .. "," .. h.z
+			local o = onceki[k]
+			if o and h.tik - o.tik >= 3 and h.tik - o.tik <= 30 then tekrar[h], tekrar[o] = true, true end
+			if not o or h.tik - o.tik >= 3 then onceki[k] = h end
+		end
+	end
+	local function mermi_mi(h)
+		if yaniyor then return h.miktar >= MERMI or tekrar[h] and kare[h.tik] <= 5 end
+		return h.miktar >= MERMI or kare[h.tik] <= 3 and not (kare[h.tik - 1] and kare[h.tik + 1]) and not (kare[h.tik - 1] and kare[h.tik - 2]) and not (kare[h.tik + 1] and kare[h.tik + 2])
+	end
+	for _, h in ipairs(a.mermi) do if h.tik <= tik - CARPMA_PAYI and mermi_mi(h) then son = h end end
+	if not son then return end
+	local n = { x = son.x, y = son.y, z = son.z, miktar = 0 }
+	for _, h in ipairs(a.mermi) do
+		if h.tik <= tik - CARPMA_PAYI and mermi_mi(h) and math.abs(h.x - son.x) <= 5 and math.abs(h.y - son.y) <= 5 and math.abs(h.z - son.z) <= 5 then n.miktar = n.miktar + h.miktar end
+	end
+	return n
 end
 
 -- En cok hasar goren yer ve cevresinde r bloklik kure: yardimci program bu noktalarin arasini koparir
@@ -1411,7 +1665,7 @@ local function arac_tik(id, a)
 	-- Kopmadan sonra govdeyi yatayda biz suruklariz: o sirada yalniz dikey hiz gercektir (dusup yere carpma)
 	local sur = a.suruk ~= nil and tik <= a.suruk
 	if sur ~= (a.sur_on or false) then
-		a.sur_on, a.iz, a.olay, a.teyit, a.hasar = sur, {}, nil, nil, {}
+		a.sur_on, a.iz, a.olay, a.teyit, a.hasar, a.mermi = sur, {}, nil, nil, {}, {}
 		if not sur then a.korumali = math.max(a.korumali, tik + 45) end
 	end
 	if sur then x, z = 0, 0 end
@@ -1460,6 +1714,7 @@ local function arac_tik(id, a)
 		o = a.olay
 	end
 	if o then
+		a.mermi = {}
 		-- Yavaslama artmayi birakinca (en gec 4 tik) hemen kir
 		local h = hasar_topla(a)
 		-- Bir iki noktadaki ufak hasar (mermi kovani, suren yangin) carpma kaniti degildir
@@ -1531,19 +1786,20 @@ local function arac_tik(id, a)
 			end
 		end
 	elseif #a.hasar > 0 then
-		local h = hasar_topla(a)
+		local h = hasar_topla(a, CARPMA_PAYI)
 		if sur then return end                    -- yerde suruklenirken surtunen bloklar yeni bir carpma degildir
 		-- Kendi cikardigimiz yangin blogu yavas yavas yakar; bunu mermi hasari sanma
 		local kat = yanginlar[id] and #yanginlar[id] > 0 and 3 or 1
 		local ani = ani_hasar(a)
+		local hizi = 0
+		for k = 1, 3 do hizi = hizi + ((iz[1][k] - iz[4][k]) * 20) ^ 2 end
+		hizi = math.sqrt(hizi)
 		local patlama = #h >= 4 and ani >= PATLAMA_ESIGI * ((server.getVehicleFireCount(id) or 0) > 0 and 3 or kat)
 		if h[1] and (h[1].miktar >= HASAR_ESIGI * kat or patlama) then
 			local toplam = 0
 			for _, q in ipairs(h) do toplam = toplam + q.miktar end
 			-- Kopan arac hizinin bir kismini yitirir: hizli giderken ufak mermiyle koparma
-			local yol = 0
-			for k = 1, 3 do yol = yol + ((iz[1][k] - iz[4][k]) * 20) ^ 2 end
-			if yol > 225 and toplam < 150 then return end
+			if hizi > 15 and toplam < 20 then return end
 			-- Mermi yalniz vurdugu yerde delik acar, bomba araci boler: guc toplam hasarla artar
 			local guc = toplam * g_savedata.guc / 2 * 4 / g_savedata.esik
 			a.kanit = string.format("&isabet=%d&en=%.0f&toplam=%.0f&ani=%.0f", #h, h[1].miktar, toplam, ani)
@@ -1553,9 +1809,24 @@ local function arac_tik(id, a)
 				vur(id, 4 + math.min(25, 7 + guc / 800), isabet_yonu(id, h), delik(h, 5), nil, { guc = 0.6, kir = 1 })
 			end
 			a.hasar = {}
-		elseif h[1] and h[1].miktar >= 10 and tik >= (a.hasar_son or 0) then      -- ayar icin kayit: koparmayan isabet
-			a.hasar_son = tik + 60
-			iste(string.format("/rapor?koparmayan_isabet=%d&en=%.0f&ani=%.0f", #h, h[1].miktar, ani), function() end, function() end)
+			a.mermi = {}
+			return
+		end
+		-- Hafif isabetler (tufek, makineli). Hizi degisen arac bir yere degmistir: o hasar mermi degildir
+		if fark > math.max(1, hizi * 0.06) then
+			for i = #a.mermi, 1, -1 do if a.mermi[i].tik >= tik - 6 and a.mermi[i].miktar < MERMI then table.remove(a.mermi, i) end end
+		end
+		local n = tik >= (a.kok.mermi_son or 0) and mermi_topla(a, (server.getVehicleFireCount(id) or 0) > 0)
+		if n then
+			local puan = n.miktar * g_savedata.guc / 2 * 4 / g_savedata.esik
+			if puan >= (hizi > 15 and 20 or hizi > 3 and MERMI * 2 or MERMI) then
+				-- Yardimci program buyuk aracta birkac bloklik kopmayi bosa sayar: tutmazsa bir sonraki delik daha genis
+				local zor = a.zor or 0
+				a.kanit = string.format("&mermi=%.0f&zor=%d", n.miktar, zor)
+				a.kok.mermi_son = tik + 120
+				vur(id, 4 + math.min(14, 7 + puan / 20 + zor), isabet_yonu(id, { n }), delik({ n }, math.min(6, 0.5 + puan / 25 + zor)), nil, { guc = 0.2, kir = 0.2 })
+				a.hasar = {}
+			end
 		end
 	end
 end
@@ -1594,13 +1865,31 @@ local function icerik_aktar(d, bilgi)
 	end
 end
 
--- Dugmeler dosyada dogru durumda dogar; yine de farkli kalan olursa bir kez bas ve yeniden bak
-local function dugme_hazirla(d, bilgi)
+-- Tus takimina yazilmis sayi yeni aracta da ayni olsun
+local function tus_aktar(d, bilgi)
+	local n = 0
+	for _, b in pairs(bilgi and bilgi.components and bilgi.components.buttons or {}) do
+		if b.pos and type(b.value) == "number" and (b.value ~= 0 or (b.value2 or 0) ~= 0) then
+			for _, e in ipairs(d.idler) do
+				local t, ok = server.getVehicleButton(e, b.pos.x, b.pos.y, b.pos.z)
+				if ok and t and type(t.value) == "number" then
+					if b.value2 then server.setVehicleKeypad(e, b.pos.x, b.pos.y, b.pos.z, b.value, b.value2)
+					else server.setVehicleKeypad(e, b.pos.x, b.pos.y, b.pos.z, b.value) end
+					n = n + 1
+				end
+			end
+		end
+	end
+	return n
+end
+
+-- Dugmeler dosyada dogru durumda dogar; burada yalnizca denetlenir. (pressVehicleButton kullanma: gaz kolunda eklentiyi durduruyor.)
+local function dugme_hazirla(d, bilgi, tus)
 	local eski = {}
 	for _, b in pairs(bilgi and bilgi.components and bilgi.components.buttons or {}) do
 		if b.pos and type(b.on) == "boolean" then eski[string.format("%.0f,%.0f,%.0f", b.pos.x, b.pos.y, b.pos.z)] = b.on end
 	end
-	local g = { liste = {}, son = tik + 6, tur = 0, acik = 0, basilan = 0 }
+	local g = { liste = {}, son = tik + 6, tur = 0, acik = 0, tus = tus or 0 }
 	for _, b in ipairs(d.dugmeler) do
 		local on = eski[string.format("%.0f,%.0f,%.0f", b.x, b.y, b.z)]
 		if on ~= nil then
@@ -1608,7 +1897,7 @@ local function dugme_hazirla(d, bilgi)
 			if on then g.acik = g.acik + 1 end
 		end
 	end
-	if #g.liste > 0 then dugme_isleri[#dugme_isleri + 1] = g end
+	if #g.liste > 0 or g.tus > 0 then dugme_isleri[#dugme_isleri + 1] = g end
 end
 
 local function dugme_tik()
@@ -1620,16 +1909,12 @@ local function dugme_tik()
 				local t, ok = server.getVehicleButton(b.arac, b.x, b.y, b.z)
 				if ok and t and type(t.on) == "boolean" and t.on ~= b.on then
 					yanlis = yanlis + 1
-					if g.tur < 2 then
-						server.pressVehicleButton(b.arac, b.x, b.y, b.z)
-						g.basilan = g.basilan + 1
-					end
 				end
 			end
 			g.tur, g.son = g.tur + 1, tik + 12
 			if yanlis == 0 or g.tur > 2 then
 				table.remove(dugme_isleri, i)
-				iste(string.format("/rapor?dugme=%d&acik=%d&basilan=%d&yanlis_kalan=%d", #g.liste, g.acik, g.basilan, yanlis), function() end, function() end)
+				iste(string.format("/rapor?dugme=%d&acik=%d&tus=%d&yanlis_kalan=%d", #g.liste, g.acik, g.tus, yanlis), function() end, function() end)
 			end
 		end
 	end
@@ -1679,6 +1964,9 @@ local function oturanlari_aktar(d, bilgi)
 		ham[#ham + 1] = tostring(kim)
 		-- Oyun bos koltuklara da numara yazabiliyor; yalnizca gercekten bu aracta oturani al
 		if kim and kim > 0 and not gecen[kim] and eskide(kisinin_araci(kim)) then gecir(kim, k.pos) end
+	end
+	for _, o in ipairs(araclar[d.eski] and araclar[d.eski].oturanlar or {}) do
+		if not gecen[o.kim] then gecir(o.kim, o.pos) end
 	end
 	local kalan = {}
 	for j = 0, #d.es do for _, k in ipairs(icindekiler(d.es[j] or d.eski)) do kalan[#kalan + 1] = k end end
@@ -1892,6 +2180,8 @@ local function degisim_tik(d)
 			d.olc_temas = nil
 			temas_olc(d.degme)
 		end
+		local eski_a = araclar[d.eski]
+		if eski_a and eski_a.yeniden and tik - eski_a.yeniden < 90 and not yuklu[d.eski] then return end      -- kol okunurken bosaltildi, geri geliyor
 		if not server.getVehicleSimulating(d.eski) then return degisim_iptal(d, "the vehicle is no longer loaded") end
 		for _, e in ipairs(d.es) do
 			if not araclar[e] or not server.getVehicleSimulating(e) then return degisim_iptal(d, "an attached part is no longer loaded") end
@@ -2010,7 +2300,7 @@ local function degisim_tik(d)
 		end
 		for i, e in ipairs(d.idler) do server.moveVehicle(e, hedef[i]) end
 		icerik_aktar(d, bilgi)
-		dugme_hazirla(d, bilgi)
+		dugme_hazirla(d, bilgi, tus_aktar(d, bilgi))
 		alan_raporu(d, bilgi)
 		d.asama = "bitir"
 	elseif d.asama == "bitir" then
@@ -2037,6 +2327,8 @@ local function degisim_tik(d)
 		end
 		local yangin_n = yangin_aktar(d) + tutustur(d)
 		d.bekleyen, d.titreyen, d.en_cok = #d.idler, 0, 0
+		d.yer_son = tik + 1080
+		yerler[#yerler + 1] = d
 		if d.yakit_yazi ~= "" then iste("/rapor?yakit=" .. d.yakit_yazi, function() end, function() end) end
 		if d.eslesti then
 			d.taban = math.huge
@@ -2317,11 +2609,14 @@ function onTick(oyun_tik)
 		if not d.bitti then degisim_tik(d) end
 		if degisimler[i].bitti then table.remove(degisimler, i) end
 	end
+	birak_tik()
 	beklet_tik()
 	kirinti_tik()
+	durmus_tik()
 	kurtar_tik()
 	agir_tik()
 	ucus_tik()
+	inis_tik()
 	titreme_tik()
 	hasar_tik()
 	yangin_tik()
@@ -2373,12 +2668,17 @@ function onVehicleTeleport(id, kisi)
 		return donus_ekle(id, kok)
 	end
 	local a = araclar[id]                                                     -- isinlanma carpma sayilmasin
-	if a then a.teyit = nil a.iz, a.olay, a.hasar, a.korumali = {}, nil, {}, math.max(a.korumali, tik + 60) end
+	if a then a.teyit = nil a.iz, a.olay, a.hasar, a.mermi, a.korumali = {}, nil, {}, {}, math.max(a.korumali, tik + 60) end
 	if a and kisi and kisi >= 0 then donus_ekle(id, a.kok) end
 end
 
 function onVehicleLoad(id)
 	yuklu[id] = true
+	local a = araclar[id]
+	if a and a.oturanlar and a.yeniden and tik - a.yeniden < 90 then
+		for _, o in ipairs(a.oturanlar) do yolcu_ekle(o.kim, id, o.pos) end
+		a.korumali = math.max(a.korumali or 0, tik + 30)
+	end
 	if silinecek[id] then
 		dosya_sil(silinecek[id])
 		silinecek[id] = nil
@@ -2412,6 +2712,7 @@ function onVehicleDamaged(id, miktar, x, y, z, govde)
 	a = a.bagli and araclar[a.bagli] or a               -- askidaki parcaya gelen darbe ana govdeyi de kirar
 	if miktar > 0 and (govde or 0) == 0 and not a.mesgul and tik >= a.korumali and #a.hasar < 400 then
 		a.hasar[#a.hasar + 1] = { tik = tik, x = x, y = y, z = z, miktar = miktar }
+		if #a.mermi < 400 then a.mermi[#a.mermi + 1] = a.hasar[#a.hasar] end
 	end
 end
 
@@ -2427,15 +2728,69 @@ function onCreate()
 	g_savedata.sakli = g_savedata.sakli or {}
 end
 
--- Oyun modun dump klasorunden arac dogurabiliyor mu? Gorunmeyecek bir yukseklikte 3 bloklukla dene.
-local function sonda_bitir(oldu)
-	if sonda.id then server.despawnVehicle(sonda.id, true) end
-	if sonda.ad then dosya_sil(sonda.ad) end
-	sonda.asama, sonda.dump, sonda.id = "bitti", oldu, nil
-	iste("/rapor?dump=" .. tostring(oldu), function() end, function() end)
+local GEREKEN = "1.1"      -- bu eklentinin calisabildigi en eski Shatterworks.exe; exe'nin yenisi gerekince artir
+local ESKI_PROGRAM = "This version of the addon needs Shatterworks.exe " .. GEREKEN .. " or newer. Close the helper, download the new one and start it again: github.com/baklavayran/Shatterworks/releases/latest"
+local function eski_mi(surum)
+	local a, b = tostring(surum):match("^(%d+)%.(%d+)")
+	local c, d = GEREKEN:match("^(%d+)%.(%d+)")
+	a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+	return not a or a < c or a == c and b < d
+end
+local function anahtar_geldi(k, dump)
+	anahtar = k
+	if dump ~= nil then sonda.dump = dump end
+	sonda.asama, sonda.neden, sonda.kod = "bitti", nil, nil
+	local function aktar()
+		basladi = true
+		local l = anahtarsiz
+		anahtarsiz = {}
+		for _, b in ipairs(l) do gonder(b.yol, b.is, b.hata, b.yeniden) end
+		gonder("/rapor?dump=" .. tostring(sonda.dump), function() end, function() end)
+	end
+	if basladi then return aktar() end
+	-- Onceki dunyanin araclari bellekten kalksin; yukarida bekleyen asil araclar tezgaha donebilir, onlar kalsin.
+	-- Oteki istekler bu bitmeden gitmez: yeni birakilan arac da silinmesin.
+	local tut = {}
+	for _, kok in pairs(g_savedata.sakli) do
+		local no = tostring(kok.ad):match("_(%d+)_%a+$")
+		if no then
+			tut[#tut + 1] = no
+			acik_adlar[kok.ad] = 0
+		end
+	end
+	if #tut > 800 then return aktar() end      -- istek satirina sigmaz: hicbir sey silinmesin
+	gonder("/basla?tut=" .. table.concat(tut, ","), aktar, aktar, true)
+end
+
+local function bekleyenlere_soyle(neden)
+	local l = anahtarsiz
+	sonda.neden, anahtarsiz = neden, {}
+	for _, b in ipairs(l) do b.hata(neden) end
+	return #l
+end
+
+-- Anahtar dosyasi okunamadi: once vehicles klasorunu dene, o da olmazsa oyuncudan eslestirme kodunu iste
+local function sonda_olmadi()
+	if sonda.id then server.despawnVehicle(sonda.id, true) sonda.id = nil end
+	if sonda.yer ~= "vehicles" then
+		sonda.yer, sonda.asama, sonda.sonraki = "vehicles", "bekle", tik + 5
+	else
+		sonda.yer, sonda.asama, sonda.sonraki = nil, "bekle", tik + 1800
+		local ilk = not sonda.kod
+		sonda.kod = true
+		if bekleyenlere_soyle("Could not connect to the helper automatically. Type the pairing code shown in the Shatterworks.exe window: ?shw pair ABCD-EFGH") == 0 and ilk then yaz(sonda.neden) end
+	end
 end
 
 function sonda_tik()
+	for i = #anahtarsiz, 1, -1 do
+		local b = anahtarsiz[i]
+		if tik > b.son then
+			table.remove(anahtarsiz, i)
+			b.hata(sonda.neden or "The helper program is not connected. Is Shatterworks.exe running?")
+			break
+		end
+	end
 	if sonda.asama == "bekle" and tik >= sonda.sonraki then
 		sonda.sonraki = tik + 600
 		local kisi = (server.getPlayers() or {})[1]
@@ -2443,20 +2798,39 @@ function sonda_tik()
 		local m, ok = server.getPlayerPos(kisi.id)
 		if not ok then return end
 		sonda.asama = "sor"
-		iste("/sonda", function(a)
-			if a[2] ~= "SONDA" then return sonda_bitir(false) end
+		gonder("/selam?yer=" .. (sonda.yer or "dump"), function(a)
+			if sonda.asama ~= "sor" then return end
+			if a[2] ~= "SELAM" or eski_mi(a[3]) or not a[4] then
+				sonda.asama, sonda.sonraki = "bekle", tik + 1800
+				if bekleyenlere_soyle(ESKI_PROGRAM) == 0 and not sonda.uyari then yaz(ESKI_PROGRAM) end
+				sonda.uyari = true
+				return
+			end
+			sonda.neden = nil
 			local x, y, z = matrix.position(m)
-			sonda.ad, sonda.son = a[3], tik + 300
-			local id, oldu = server.spawnVehicle(matrix.translation(x, y + 400, z), a[3])
-			if not oldu then return sonda_bitir(false) end
+			sonda.yer, sonda.son = a[5], tik + 300
+			local id, oldu = server.spawnVehicle(matrix.translation(x, y + 400, z), a[4])
+			if not oldu then return sonda_olmadi() end
 			sonda.id, sonda.asama = id, "yukle"
-		end, function() sonda.asama = "bekle" end)
+		end, function(n)
+			if sonda.asama ~= "sor" then return end
+			sonda.asama, sonda.sonraki = "bekle", tik + (n == "BUSY" and 120 or 600)
+			if n ~= "BUSY" then bekleyenlere_soyle(n) end
+		end)
 	elseif sonda.asama == "yukle" then
 		if yuklu[sonda.id] then
 			local bilgi, ok = server.getVehicleComponents(sonda.id)
-			sonda_bitir(ok and bilgi and bilgi.voxels == 3 or false)
+			local p = {}
+			for _, b in pairs(ok and bilgi and bilgi.components and bilgi.components.buttons or {}) do
+				local n, k = tostring(b.name):match("^shw(%d) (%x%x%x%x%x%x%x%x)$")
+				if n then p[tonumber(n)] = k end
+			end
+			if not (p[1] and p[2] and p[3] and p[4]) then return sonda_olmadi() end
+			server.despawnVehicle(sonda.id, true)
+			sonda.id = nil
+			anahtar_geldi(p[1] .. p[2] .. p[3] .. p[4], sonda.yer == "dump")
 		elseif tik > sonda.son then
-			sonda_bitir(false)
+			sonda_olmadi()
 		end
 	end
 end
@@ -2492,14 +2866,16 @@ function onCustomCommand(tam, kisi, yonetici, yetkili, komut, alt)
 	local sayi = tonumber(kalan)
 	if alt == "status" then
 		yaz("Settings: " .. ayarlar(), kisi)
-		iste("/selam", function(a)
-			if a[3] == "1.0" then                      -- yardimci programin surumu; mod ondan ayri guncellenebilir
-				yaz("Shatterworks 1.2 by NC. Helper program connected, ready.", kisi)
-				yaz("Temporary files: " .. (sonda.asama ~= "bitti" and "still checking, ask again in a moment"
-					or sonda.dump and "the mod's dump folder" or "the vehicles folder (the dump folder did not work)"), kisi)
-			else
-				yaz("The helper program is an old version; close it and start it again", kisi)
-			end
+		iste("/durum", function()
+			yaz("Shatterworks 1.2 by NC. Helper program connected, ready.", kisi)
+			yaz("Temporary files: " .. (sonda.dump and "the mod's dump folder" or "the vehicles folder (the dump folder did not work)"), kisi)
+		end, function(n) yaz(n, kisi) end)
+	elseif alt == "pair" and kalan ~= "" then
+		gonder("/esles?kod=" .. kodla(kalan:sub(1, 20)), function(a)
+			if not tostring(a[3]):match("^%x+$") then return yaz("Pairing failed", kisi) end
+			if sonda.id then server.despawnVehicle(sonda.id, true) sonda.id = nil end
+			anahtar_geldi(a[3])
+			yaz("Helper program connected, ready.", kisi)
 		end, function(n) yaz(n, kisi) end)
 	elseif alt == "spawn" and kalan ~= "" then
 		dogur(kisi, kalan, 0)
@@ -2539,13 +2915,16 @@ function onCustomCommand(tam, kisi, yonetici, yetkili, komut, alt)
 		local sakli = g_savedata.sakli                  -- enkazi silinen asil araclar da kalkar
 		g_savedata.sakli = {}
 		for id in pairs(sakli) do sil(tonumber(id)) end
+		-- Kopmasi yarida kalan ya da sira bekleyen arac mesgul kalmasin: yoksa bir daha kirilmaz
+		for _, d in ipairs(degisimler) do es_birak({ d.eski }) es_birak(d.es) end
+		for _, v in ipairs(vurma_sirasi) do es_birak({ v.id }) end
 		parcalar, degisimler, izlenen, hasar_sirasi = {}, {}, {}, {}
 		vurma_sirasi, donusler, korunan = {}, {}, {}
-		ucanlar, kirinti_grup, kirinti_liste, cisimler, inenler, agirlar, bekletilen = {}, {}, {}, {}, {}, {}, {}
+		inisler, ucanlar, kirinti_grup, kirinti_liste, cisimler, inenler, agirlar, bekletilen, yerler = {}, {}, {}, {}, {}, {}, {}, {}, {}
 		iste("/bosalt", function() end, function() end)
 		yaz(n .. " vehicles/pieces removed", kisi)
 	else
-		yaz("?shw status | explode <force> | threshold <m/s> | power <0.2-4> | scatter <0-3> | debris <0-5> | fire <0-3> | auto on/off | spawn <vehicle> | drop <vehicle> <meters> | clear", kisi)
+		yaz("?shw status | explode <force> | threshold <m/s> | power <0.2-4> | scatter <0-3> | debris <0-5> | fire <0-3> | auto on/off | spawn <vehicle> | drop <vehicle> <meters> | clear | pair <code>", kisi)
 		yaz("Example: ?shw explode 30", kisi)
 	end
 end
