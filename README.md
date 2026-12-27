@@ -4,7 +4,7 @@
 
 **Realistic vehicle break-apart for Stormworks: Build and Rescue, by NC**
 
-Crash a vehicle and it comes apart block by block. How much breaks depends on how hard you hit and where. Anything that depended on a lost block (power, logic, fluids) stops working.
+Crash a vehicle, or hit it with a weapon, and it comes apart block by block. How much breaks depends on how hard you hit and where. Anything that depended on a lost block (power, logic, fluids) stops working.
 
 > **You need two things:** the Shatterworks addon from the Steam Workshop, and the helper program `Shatterworks.exe` from this page. The addon cannot break vehicles without the helper.
 
@@ -23,6 +23,7 @@ Start the helper before you spawn a vehicle. If you restart the helper, spawn yo
 
 - Whole blocks break off; no block is cut in half
 - Large hulls can split into sections
+- Shells and explosions break off the blocks around the hit; large explosions can split the vehicle
 - Debris, smoke and fire, depending on the crash and on the fuel or batteries on board
 - Switches and existing damage carry over to the pieces
 - Works with vehicles you build and save yourself
@@ -71,8 +72,32 @@ Get-FileHash .\Shatterworks.exe
 - **"Stormworks was not found"**: paste the game's install folder into the helper window when it asks.
 - **"Could not open port 8734"**: the helper is already running in another window.
 
+## Source code
+
+Everything is in the [`source`](source) folder. The code comments are in Turkish.
+
+| File | What it is |
+|---|---|
+| `source/kopma_yardimci.py` | The helper program (Python 3.10, standard library only). `Shatterworks.exe` 1.0 is built from this file. |
+| `source/eklenti/script.lua` | The Stormworks addon. The Workshop version is the same code without comments. |
+| `source/paketle.py` | Builds the addon folder and the `.exe` |
+
+To run the helper from source instead of using the `.exe`, install Python and run:
+
+```powershell
+py source\kopma_yardimci.py
+```
+
+To build the `.exe` yourself, install PyInstaller and run this in the `source` folder:
+
+```powershell
+py paketle.py python build
+```
+
 ## License
 
-Copyright (c) 2026 NC. All rights reserved. Free to use; do not reupload, redistribute or publish modified copies without permission. See [LICENSE](LICENSE).
+Copyright (c) 2026 NC. Shatterworks is free software under the [GNU General Public License v3](LICENSE). You may use, change and share it. If you share a changed version, keep the copyright notice, say that you changed it, and publish its source code under the same license.
+
+`Shatterworks.exe` also contains the Python runtime, which has its own licenses. See [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
 
 Shatterworks is an unofficial fan-made mod and is not affiliated with the developers of Stormworks.
