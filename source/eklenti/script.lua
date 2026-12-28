@@ -2,10 +2,13 @@
 -- Carpmayi olcer, yardimci programa bildirir, donen parcalari eski aracin yerine koyar.
 
 local KAPI = 8734          -- kopma_yardimci.py ile ayni olmali
-local HASAR_ESIGI = 50     -- carpma olmadan (mermi vb.) kopma icin bir noktadaki toplam hasar
-local PATLAMA_ESIGI = 150  -- hasar cok bloga yayildiysa (mermi patlamasi, bomba): 3 karedeki toplam hasar
-local MERMI = 6            -- oyunda olculdu: tufek mermisi 1 hasar, 7 karede bir. Ayni yere bu kadar birikince delik acilir
-local BOMBA = 4000         -- bundan cok toplam hasar araci boler, azi yalniz vurulan yeri koparir
+local SILAH = {
+	HASAR_ESIGI = 50,  -- carpma olmadan (mermi vb.) kopma icin bir noktadaki toplam hasar
+	PATLAMA_ESIGI = 150,  -- hasar daginik cok bloga yayildiysa: 3 karedeki toplam hasar
+	PATLAMA_BLOK = 8,  -- oyunda olculdu: patlama vurdugu her bloga yalniz 1-3 hasar verir (kucuk HE 18-45, roket 870 blok)
+	MERMI = 6,  -- oyunda olculdu: tufek mermisi 1 hasar, 7 karede bir. Ayni yere bu kadar birikince delik acilir
+	BOMBA = 2500,  -- bundan cok toplam hasar araci boler, azi yalniz vurulan yeri koparir
+}
 local BEKLEME = 90         -- yeni dogan aracin korumali suresi (tik, 60 = 1 sn)
 local EN_COK_PARCA = 120   -- dunyada ayni anda duran en cok kopmus parca
 local EN_COK_KIRINTI = 230  -- dunyada ayni anda duran en cok kucuk kirinti
@@ -13,7 +16,7 @@ local SAKLAMA = 3000       -- asil arac enkazin bu kadar ustunde bekler (metre)
 local YANGIN_SURESI = 7200 -- aktarilan yangin en cok bu kadar yanar (tik)
 local ZAMAN_ASIMI = 900    -- parcalarin yuklenmesi icin en uzun sure (tik)
 
-g_savedata = { esik = 4, guc = 2, savur = 1, kirinti = 5, yangin = 3, otomatik = true, ayar = 9, idler = {}, sakli = {} }
+g_savedata = { esik = 4, guc = 2, savur = 1, kirinti = 5, yangin = 3, silah = 1, otomatik = true, ayar = 9, idler = {}, sakli = {} }
 
 local tik = 0
 local araclar = {}         -- izlenen araclar: id -> durum
@@ -47,9 +50,11 @@ local kirinti_grup = {}    -- dogmus, henuz sacilmamis kirintilar
 local kirinti_liste = {}   -- yerdeki kirintilar, eskiden yeniye
 -- Oyunun hizi: her tasima emri oyuna pahali; oyun yavaslayinca seviye artar, emirler seyreklesir
 local kare_ms, kare_ort, seviye, seviye_tik = nil, 17, 0, 0
+local sakin = 0            -- kalabalik kopmada buyuk parcalar bu ana kadar iki karede bir tasinir: birbirinden daha iyi ayriliyorlar
+local kare_akis = 17      -- kare_ort gibi, ama tek bir uzun kare (kopma ani) oyunu yavas saydirmaz
 local kare_olc                                           -- carpmadan sonraki saniyelerin suresi (kayit icin)
 local ARA_PARCA = { [0] = 1, 1, 2, 2, 3, 4 }             -- parca kac karede bir tasinir
-local ARA_KIRINTI = { [0] = 2, 3, 4, 6, 8, 10 }
+local ARA_KIRINTI = { [0] = 1, 2, 3, 5, 8, 10 }
 local sifirla = {}         -- tezgaha donunce onarilacak araclar
 local korunan = {}         -- kopma aninda oturanlar: dunyanin altina dusen olursa enkazin yanina alinir
 local donusler = {}        -- biri tezgaha donen, ayri parcalardan olusan araclar
@@ -1042,10 +1047,11 @@ local function ucus_tik()
 		return
 	end
 	if #ucanlar > 0 and (not kare_olc or tik - kare_olc.bas > 600) then kare_olc = { bas = tik, sn = {}, en = 0, seviye = 0, silinen = 0 } end
-	if kare_olc and kare_olc.bas > tik - 30 and #ucanlar > 60 and seviye < 2 then seviye, seviye_tik = 2, tik end      -- kalabalik kopma: bastan seyrek
-	if kare_ort > 23 and seviye < 5 and tik - seviye_tik >= 10 then
+	if kare_olc and kare_olc.bas > tik - 30 and #ucanlar > 60 and seviye < 2 and kare_akis > 20 then seviye, seviye_tik = 2, tik end      -- kalabalik kopma, oyun zaten zorlaniyor: bastan seyrek
+	if kare_olc and kare_olc.bas > tik - 30 and #ucanlar > 60 then sakin = kare_olc.bas + 75 end
+	if kare_akis > 23 and seviye < 5 and tik - seviye_tik >= 10 then
 		seviye, seviye_tik = seviye + 1, tik
-	elseif kare_ort < 18.5 and seviye > 0 and tik - seviye_tik >= 45 then
+	elseif kare_akis < 18.5 and seviye > 0 and tik - seviye_tik >= 20 then
 		seviye, seviye_tik = seviye - 1, tik
 	end
 	if kare_olc then kare_olc.seviye = math.max(kare_olc.seviye, seviye) end
@@ -1111,7 +1117,7 @@ local function ucus_tik()
 		local u = ucanlar[i]
 		local ufak = cisimler[u.id] and cisimler[u.id].kirinti
 		local govde = u.kay and u.d.idler and u.id == u.d.idler[1]
-		local ara = ufak and ARA_KIRINTI[seviye] or (govde or u.omur < 0.2) and 1 or ARA_PARCA[seviye]
+		local ara = ufak and ARA_KIRINTI[seviye] or (govde or u.omur < 0.2) and 1 or ARA_PARCA[math.max(seviye, tik < sakin and 2 or 0)]
 		u.bek = (u.bek or 0) + dt
 		local sira = u.birakildi or not u.son or u.zorla or (tik + u.id) % ara == 0
 		local m, ok, ham
@@ -1672,7 +1678,7 @@ local function vur(id, siddet, yon, vuruslar, ilk, isabet)
 	local v = {}
 	for i = 1, math.min(12, #vuruslar) do v[i] = vuruslar[i].x .. "," .. vuruslar[i].y .. "," .. vuruslar[i].z end
 	local yol = string.format("/vur?ad=%s&s=%.2f&esik=%.2f&yon=%.3f,%.3f,%.3f&v=%s",
-		kodla(a.ad), siddet, isabet and 4 or g_savedata.esik, yon[1], yon[2], yon[3], table.concat(v, "_")) .. "&guc=" .. (isabet and isabet.guc or g_savedata.guc) .. "&kir=" .. g_savedata.kirinti * (a.kok.ek and 0.1 or isabet and isabet.kir or 1) .. dugme_eki(id, es) .. dump_eki() .. (a.kanit or "") .. (#es > 0 and string.format("&esneme=%.2f&es=", a.bag_en or 0) .. table.concat(es_ad, ",") or "")
+		kodla(a.ad), siddet * (isabet and isabet.kat or 1), isabet and 4 * isabet.kat or g_savedata.esik, yon[1], yon[2], yon[3], table.concat(v, "_")) .. "&guc=" .. (isabet and isabet.guc or g_savedata.guc) .. "&kir=" .. g_savedata.kirinti * (a.kok.ek and 0.1 or isabet and isabet.kir or 1) .. dugme_eki(id, es) .. dump_eki() .. (a.kanit or "") .. (#es > 0 and string.format("&esneme=%.2f&es=", a.bag_en or 0) .. table.concat(es_ad, ",") or "")
 	a.kanit = nil
 	if #es == 0 and not a.bagli then yol = yol .. "&kol=1" end
 	local yanit, olmadi
@@ -1681,6 +1687,7 @@ local function vur(id, siddet, yon, vuruslar, ilk, isabet)
 		suren_vurma = math.max(0, suren_vurma - 1)
 		if c[2] == "PARCA" then
 			if c[7] then acik_adlar[c[7]] = 0 end
+			if isabet then isabet.yara.zor = math.max(0, isabet.yara.zor - 1) end
 			degisim_baslat(id, c, siddet, zaman)
 		else
 			es_birak(es)
@@ -1688,8 +1695,10 @@ local function vur(id, siddet, yon, vuruslar, ilk, isabet)
 			if not araclar[id] then return end
 			a.mesgul, a.korumali = false, tik + 30
 			if isabet then
-				a.zor = (a.zor or 0) + 1
-				a.kok.mermi_son = tik + (a.zor > 6 and 1800 or 30)      -- hic kopmuyorsa bir sure ugrasma
+				local y = isabet.yara
+				y.zor, y.tik = y.zor + 1, tik                   -- yalniz vurulan yer zayiflar; sonraki isabet orada daha cok koparir
+				if y.zor > 7 then y.zor, y.sus = 5, tik + 1800 end      -- hic kopmuyorsa bir sure ugrasma
+				a.kok.mermi_son = tik + 30
 			end
 			if (#vuruslar > 0 or not ilk) and not isabet and not a.kok.ek then yaz(string.format("Crash %.1f m/s: the hull held", siddet)) end
 		end
@@ -1719,9 +1728,10 @@ local CARPMA_PAYI = 5
 -- Son 30 tikteki hasari noktalara topla, en cok hasar alan once (yas: bundan yeni olanlari katma)
 local function hasar_topla(a, yas)
 	local t, liste = {}, {}
+	for z in pairs(a.hasar.tas or {}) do if z < tik - 30 then a.hasar.tas[z] = nil end end
 	for i = #a.hasar, 1, -1 do
 		local h = a.hasar[i]
-		if h.tik < tik - 30 then
+		if h.tik < tik - 30 or h.nokta and h.nokta.onarildi then
 			table.remove(a.hasar, i)
 		elseif h.tik <= tik - (yas or 0) then
 			local k = h.x .. "," .. h.y .. "," .. h.z
@@ -1740,17 +1750,151 @@ end
 local function ani_hasar(a)
 	local toplam = 0
 	for _, h in ipairs(a.hasar) do if h.tik >= tik - 3 - CARPMA_PAYI and h.tik <= tik - CARPMA_PAYI then toplam = toplam + h.miktar end end
+	for z, q in pairs(a.hasar.tas or {}) do if z >= tik - 3 - CARPMA_PAYI and z <= tik - CARPMA_PAYI then toplam = toplam + q.miktar end end
 	return toplam
 end
 
--- Son 3 saniyede ayni bolgeye gelen mermiler: { x, y, z, miktar } ya da nil. Surtunme ve degme sayilmaz:
+-- Listeye en cok 400 nokta girer; fazlasinin yalniz sayisi ve toplami tutulur (tas), boylece buyuk patlama kucuk sanilmaz
+function SILAH.ekle(liste, h)
+	if #liste < 400 then liste[#liste + 1] = h return end
+	local tas = liste.tas or {}
+	liste.tas = tas
+	local q = tas[h.tik] or { n = 0, miktar = 0 }
+	tas[h.tik] = q
+	q.n, q.miktar = q.n + 1, q.miktar + h.miktar
+end
+
+-- Mermi gecmisi: bir karede 7'den cok nokta zaten mermi degildir, sekizinciden sonrasi saklanmaz
+function SILAH.mermi_ekle(l, h)
+	if l.tik ~= h.tik then l.tik, l.n = h.tik, 0 end
+	l.n = l.n + 1
+	if l.n > 8 then return end
+	if #l >= 400 then table.remove(l, 1) end
+	l[#l + 1] = h
+end
+
+-- Aracin vurulan yerleri: { x, y, z, zor (tutmayan kopma), tik }. 2 dakika hatirlanir.
+local YARA_OMRU = 7200
+local function yara_bul(a, h)
+	local l = a.kok.yaralar or {}
+	a.kok.yaralar = l
+	local en, uzak
+	for i = #l, 1, -1 do
+		local y = l[i]
+		if y.tik > tik or y.tik < tik - YARA_OMRU then
+			table.remove(l, i)
+		else
+			local u = math.max(math.abs(y.x - h.x), math.abs(y.y - h.y), math.abs(y.z - h.z))
+			if u <= 8 and (not uzak or u < uzak) then en, uzak = y, u end
+		end
+	end
+	if not en then
+		en = { x = h.x, y = h.y, z = h.z, zor = 0, tik = tik, sus = 0 }
+		l[#l + 1] = en
+		if #l > 16 then table.remove(l, 1) end
+	end
+	en.tik = tik
+	return en
+end
+
+-- Patlama: tek karede, birbirine bitisik cok blok hasar alir. Degme ve surtunme ise dagiliktir ya da ardi ardina karelerde surer.
+-- Donen: patlamanin ortasindaki nokta, o patlamanin toplam hasari
+local function patlama_bul(a, en_az)
+	local kare = {}
+	for _, h in ipairs(a.hasar) do
+		local k = kare[h.tik] or { n = 0, tik = h.tik }
+		kare[h.tik] = k
+		k.n, k[#k + 1] = k.n + 1, h
+	end
+	local p, dolu = nil, 0
+	for t, k in pairs(kare) do
+		if k.n >= 4 then dolu = dolu + 1 end
+		-- Taze olsun: eskiyince oncesi unutulur, surtunmenin son karesi patlama sanilir
+		if t <= tik - CARPMA_PAYI - (k.n < 14 and 2 or 0) and t >= tik - 15 and (not p or k.n > p.n or k.n == p.n and t < p.tik) then p = k end
+	end
+	if not p or p.n < en_az or dolu >= 5 then return end
+	-- Oncesi ve sonrasi sessiz olmali (seri atan top 7-8 karede bir vurur); kucuk patlamada daha genis bak
+	local genis = p.n < 14 and 5 or 3
+	for f = -genis, genis do
+		local k = kare[p.tik + f]
+		if k and f ~= 0 and f ~= 1 and k.n > p.n * 0.25 then return end
+	end
+	if kare[p.tik + 1] and kare[p.tik + 1].n > p.n * 0.5 then return end
+	-- Birbirine bitisik en kalabalik kume (2 blokluk hucreler): ayni karedeki uzak vuruslar ayri sayilir
+	local hucre, sira = {}, {}
+	for _, h in ipairs(p) do
+		local k = (math.floor(h.x / 2) + 5000) * 100000000 + (math.floor(h.y / 2) + 5000) * 10000 + math.floor(h.z / 2) + 5000
+		local c = hucre[k]
+		if not c then
+			c = { k = k, toplam = 0 }
+			hucre[k], sira[#sira + 1] = c, c
+		end
+		c.toplam = c.toplam + h.miktar
+		local var = false
+		for _, q in ipairs(c) do var = var or q.x == h.x and q.y == h.y and q.z == h.z end
+		if not var then c[#c + 1] = h end
+	end
+	local kume
+	for _, ilk in ipairs(sira) do
+		if not ilk.gorulen then
+			local l, u, i = { toplam = 0 }, { ilk }, 1
+			ilk.gorulen = true
+			while u[i] do
+				local c = u[i]
+				l.toplam = l.toplam + c.toplam
+				for _, h in ipairs(c) do l[#l + 1] = h end
+				for x = -1, 1 do
+					for y = -1, 1 do
+						for z = -1, 1 do
+							local b = hucre[c.k + x * 100000000 + y * 10000 + z]
+							if b and not b.gorulen then b.gorulen, u[#u + 1] = true, b end
+						end
+					end
+				end
+				i = i + 1
+			end
+			if not kume or #l > #kume then kume = l end
+		end
+	end
+	if #kume < en_az then return end
+	local tas = a.hasar.tas and a.hasar.tas[p.tik]
+	if tas and #kume * 2 < p.n then tas = nil end
+	local n = #kume + (tas and tas.n or 0)
+	local alt, ust, orta, ince = {}, {}, {}, false
+	for i, e in ipairs({ "x", "y", "z" }) do
+		local t = 0
+		for _, h in ipairs(kume) do
+			alt[i], ust[i], t = math.min(alt[i] or h[e], h[e]), math.max(ust[i] or h[e], h[e]), t + h[e]
+		end
+		orta[i] = t / #kume
+		if ust[i] - alt[i] > 2.6 * n ^ (1 / 3) + 2 then return end
+		ince = ince or ust[i] == alt[i]
+	end
+	-- Hasarla birlikte arac sarsildiysa kucuk ya da tek katli iz bir yere degmedir
+	if (a.sarsma or -99) >= p.tik - 1 and a.sarsma <= tik and (n < 14 or ince) then return end
+	local en, uzak
+	for _, h in ipairs(kume) do
+		local u = (h.x - orta[1]) ^ 2 + (h.y - orta[2]) ^ 2 + (h.z - orta[3]) ^ 2
+		if not uzak or u < uzak then en, uzak = h, u end
+	end
+	return { x = en.x, y = en.y, z = en.z, miktar = en.miktar, n = n }, kume.toplam + (tas and tas.miktar or 0)
+end
+
+-- Son 10 saniyede ayni bolgeye gelen mermiler (3 saniyeden eskileri giderek az sayilir): { x, y, z, miktar } ya da nil. Surtunme ve degme sayilmaz:
 -- onlar bir karede cok noktaya ya da ardi ardina her karede hasar verir, mermi araliklidir.
 -- Yanan aracta yangin da araliklarla hasar verir ama her noktaya tek tek; mermi ayni noktaya pes pese gelir (tufek 7 karede bir).
 local function mermi_topla(a, yaniyor)
-	local kare, son = {}, nil
+	local kare, dizi, son = {}, {}, nil
 	for i = #a.mermi, 1, -1 do
 		local h = a.mermi[i]
-		if h.tik < tik - 180 then table.remove(a.mermi, i) else kare[h.tik] = (kare[h.tik] or 0) + 1 end
+		if h.tik < tik - 600 or h.nokta and h.nokta.onarildi then
+			table.remove(a.mermi, i)
+		else
+			kare[h.tik] = (kare[h.tik] or 0) + 1
+			local o = dizi[h.tik] or { h = h, x = 0, y = 0, z = 0 }
+			dizi[h.tik] = o
+			o.x, o.y, o.z = math.max(o.x, math.abs(h.x - o.h.x)), math.max(o.y, math.abs(h.y - o.h.y)), math.max(o.z, math.abs(h.z - o.h.z))
+		end
 	end
 	local tekrar, onceki = {}, {}
 	if yaniyor then
@@ -1761,15 +1905,24 @@ local function mermi_topla(a, yaniyor)
 			if not o or h.tik - o.tik >= 3 then onceki[k] = h end
 		end
 	end
+	-- Delici mermi tek karede art arda dizili birkac blogu deler
+	local delici = {}
+	for t, n in pairs(kare) do
+		if n >= 4 and n <= 7 and not (kare[t - 1] or kare[t + 1] or kare[t - 2] or kare[t + 2]) then
+			local o = dizi[t]
+			if (o.x > 0 and 1 or 0) + (o.y > 0 and 1 or 0) + (o.z > 0 and 1 or 0) == 1 and o.x + o.y + o.z <= 7 then delici[t] = true end
+		end
+	end
 	local function mermi_mi(h)
-		if yaniyor then return h.miktar >= MERMI or tekrar[h] and kare[h.tik] <= 5 end
-		return h.miktar >= MERMI or kare[h.tik] <= 3 and not (kare[h.tik - 1] and kare[h.tik + 1]) and not (kare[h.tik - 1] and kare[h.tik - 2]) and not (kare[h.tik + 1] and kare[h.tik + 2])
+		if delici[h.tik] and not yaniyor then return true end
+		if yaniyor then return h.miktar >= SILAH.MERMI or tekrar[h] and kare[h.tik] <= 5 end
+		return h.miktar >= SILAH.MERMI or kare[h.tik] <= 3 and not (kare[h.tik - 1] and kare[h.tik + 1]) and not (kare[h.tik - 1] and kare[h.tik - 2]) and not (kare[h.tik + 1] and kare[h.tik + 2])
 	end
 	for _, h in ipairs(a.mermi) do if h.tik <= tik - CARPMA_PAYI and mermi_mi(h) then son = h end end
-	if not son then return end
-	local n = { x = son.x, y = son.y, z = son.z, miktar = 0 }
+	if not son or son.tik <= (a.mermi_islenen or -1) then return end      -- son denemeden beri yeni mermi yok
+	local n = { x = son.x, y = son.y, z = son.z, miktar = 0, tik = son.tik }
 	for _, h in ipairs(a.mermi) do
-		if h.tik <= tik - CARPMA_PAYI and mermi_mi(h) and math.abs(h.x - son.x) <= 5 and math.abs(h.y - son.y) <= 5 and math.abs(h.z - son.z) <= 5 then n.miktar = n.miktar + h.miktar end
+		if h.tik <= tik - CARPMA_PAYI and mermi_mi(h) and math.abs(h.x - son.x) <= 5 and math.abs(h.y - son.y) <= 5 and math.abs(h.z - son.z) <= 5 then n.miktar = n.miktar + h.miktar * math.min(1, (h.tik - tik + 600) / 420) * (h.miktar < SILAH.MERMI and delici[h.tik] and 3 / kare[h.tik] or 1) end
 	end
 	return n
 end
@@ -1835,6 +1988,7 @@ local function arac_tik(id, a)
 		a.iz, a.teyit = {}, nil
 		return
 	end
+	a.hiz = math.sqrt(e[1] ^ 2 + e[2] ^ 2 + e[3] ^ 2)
 	local t = a.teyit
 	if t and tik >= t.son then
 		a.teyit = nil
@@ -1871,7 +2025,7 @@ local function arac_tik(id, a)
 		local toplam = 0
 		for _, n in ipairs(h) do toplam = toplam + n.miktar end
 		local yaniyor = yanginlar[id] and #yanginlar[id] > 0
-		local zayif = #h <= 2 and toplam < 10 or yaniyor and #h <= 3 and h[1] and h[1].miktar < HASAR_ESIGI
+		local zayif = #h <= 2 and toplam < 10 or yaniyor and #h <= 3 and h[1] and h[1].miktar < SILAH.HASAR_ESIGI
 		local r = a.sarsinti                    -- ust uste titreyen aracta parcalar birbirine de vurur
 		if r and r.n >= 3 and tik <= r.son and toplam < 30 then zayif = true end
 		if #h > 0 and not zayif then
@@ -1935,7 +2089,24 @@ local function arac_tik(id, a)
 				end
 			end
 		end
-	elseif #a.hasar > 0 then
+	elseif #a.hasar > 0 or a.alt_hasar then
+		if a.hasar[1] and a.hasar[1].kapali and g_savedata.silah > 0 then      -- "weapons 0" iken gelen hasar silah sayilmaz
+			for i = #a.hasar, 1, -1 do if a.hasar[i].kapali then table.remove(a.hasar, i) end end
+		end
+		if a.alt_hasar then                       -- ayri govdeye (kule) gelen vuruslar; arac sarsildiysa vurus degil carpmadir
+			if not sur and fark <= math.max(1, a.hiz * 0.06) then
+				for _, q in ipairs(a.alt_hasar) do
+					SILAH.ekle(a.hasar, q)
+					SILAH.mermi_ekle(a.mermi, q)
+				end
+				for z, q in pairs(a.alt_hasar.tas or {}) do
+					a.hasar.tas = a.hasar.tas or {}
+					local e = a.hasar.tas[z] or { n = 0, miktar = 0 }
+					a.hasar.tas[z] = { n = e.n + q.n, miktar = e.miktar + q.miktar }
+				end
+			end
+			a.alt_hasar = nil
+		end
 		local h = hasar_topla(a, CARPMA_PAYI)
 		if sur then return end                    -- yerde suruklenirken surtunen bloklar yeni bir carpma degildir
 		-- Kendi cikardigimiz yangin blogu yavas yavas yakar; bunu mermi hasari sanma
@@ -1944,19 +2115,36 @@ local function arac_tik(id, a)
 		local hizi = 0
 		for k = 1, 3 do hizi = hizi + ((iz[1][k] - iz[4][k]) * 20) ^ 2 end
 		hizi = math.sqrt(hizi)
-		local patlama = #h >= 4 and ani >= PATLAMA_ESIGI * ((server.getVehicleFireCount(id) or 0) > 0 and 3 or kat)
-		if h[1] and (h[1].miktar >= HASAR_ESIGI * kat or patlama) then
+		local silah = g_savedata.silah
+		if silah <= 0 then return end                     -- silahlar arac parcalamasin
+		local yangin_kat = (server.getVehicleFireCount(id) or 0) > 0 and 3 or kat
+		local patlama = #h >= 4 and ani >= SILAH.PATLAMA_ESIGI * yangin_kat / silah
+		-- Ani hiz degisimi varsa arac bir yere degmistir: o zaman yalniz cok buyuk hasar patlama sayilir
+		local orta, guclu
+		if fark > math.max(1, hizi * 0.06) then a.sarsma = tik end
+		if #a.hasar >= SILAH.PATLAMA_BLOK and fark <= math.max(1, hizi * 0.06) then
+			orta, guclu = patlama_bul(a, SILAH.PATLAMA_BLOK * (yangin_kat > 1 and 1.5 or 1) / math.min(1, silah))      -- yangin noktalari tek tek yakar, patlama gibi topluca degil
+		end
+		if h[1] and (h[1].miktar >= SILAH.HASAR_ESIGI * kat / math.min(1, silah) or patlama or orta) then
 			local toplam = 0
 			for _, q in ipairs(h) do toplam = toplam + q.miktar end
+			toplam = math.max(toplam, patlama and ani or 0)
+			if orta then h, toplam = { orta }, guclu end     -- delik patlamanin ortasinda acilsin, gucu yalniz o patlamadan gelsin
 			-- Kopan arac hizinin bir kismini yitirir: hizli giderken ufak mermiyle koparma
 			if hizi > 15 and toplam < 20 then return end
 			-- Mermi yalniz vurdugu yerde delik acar, bomba araci boler: guc toplam hasarla artar
-			local guc = toplam * g_savedata.guc / 2 * 4 / g_savedata.esik
-			a.kanit = string.format("&isabet=%d&en=%.0f&toplam=%.0f&ani=%.0f", #h, h[1].miktar, toplam, ani)
-			if guc < BOMBA then
-				vur(id, 4 + math.min(10.5, 7 + guc / 60), isabet_yonu(id, h), delik(h, math.min(4, 2 + guc / 200)), nil, { guc = 0.2, kir = 0.3 })
+			local guc = toplam * g_savedata.guc / 2 * 4 / g_savedata.esik * silah
+			a.kanit = string.format("&isabet=%d&en=%.0f&toplam=%.0f&ani=%.0f", orta and orta.n or #h, h[1].miktar, toplam, ani)
+			local yara = yara_bul(a, h[1])
+			if guc < SILAH.BOMBA then
+				-- Zirh (agirlik bloklari iki kat dayanikli): her tutmayan isabetten sonra ayni yerde daha buyuk delik.
+				-- "mermi": yardimci program buyuk aracta da birkac bloklik kopmayi kabul etsin
+				local zor = math.min(6, yara.zor + math.max(0, silah - 1))
+				a.kanit = a.kanit .. string.format("&mermi=%.0f&zor=%.0f", toplam, zor)
+				vur(id, math.min(15.4, 4 + 3.2 * guc ^ 0.19 + 0.35 * zor), isabet_yonu(id, h), delik(h, math.min(5, 0.5 + 0.42 * guc ^ (1 / 3)) + 0.5 * zor), nil,
+					{ guc = 0.2, kir = 0.3, kat = 1 + 0.25 * zor, yara = yara })
 			else
-				vur(id, 4 + math.min(25, 7 + guc / 800), isabet_yonu(id, h), delik(h, 5), nil, { guc = 0.6, kir = 1 })
+				vur(id, 4 + math.min(25, 7 + guc / 800), isabet_yonu(id, h), delik(h, 5), nil, { guc = 0.6, kir = 1, kat = 1, yara = yara })
 			end
 			a.hasar = {}
 			a.mermi = {}
@@ -1964,17 +2152,21 @@ local function arac_tik(id, a)
 		end
 		-- Hafif isabetler (tufek, makineli). Hizi degisen arac bir yere degmistir: o hasar mermi degildir
 		if fark > math.max(1, hizi * 0.06) then
-			for i = #a.mermi, 1, -1 do if a.mermi[i].tik >= tik - 6 and a.mermi[i].miktar < MERMI then table.remove(a.mermi, i) end end
+			for i = #a.mermi, 1, -1 do if a.mermi[i].tik >= tik - 6 and a.mermi[i].miktar < SILAH.MERMI then table.remove(a.mermi, i) end end
 		end
+		if (a.kok.mermi_son or 0) > tik + 1800 then a.kok.mermi_son = nil end      -- dunya yeniden yuklendi: sayac bastan basladi
 		local n = tik >= (a.kok.mermi_son or 0) and mermi_topla(a, (server.getVehicleFireCount(id) or 0) > 0)
 		if n then
-			local puan = n.miktar * g_savedata.guc / 2 * 4 / g_savedata.esik
-			if puan >= (hizi > 15 and 20 or hizi > 3 and MERMI * 2 or MERMI) then
+			local puan = n.miktar * g_savedata.guc / 2 * 4 / g_savedata.esik * silah
+			local yara = puan >= (hizi > 15 and 20 or hizi > 3 and SILAH.MERMI * 2 or SILAH.MERMI) and yara_bul(a, n)
+			if yara and (yara.sus < tik or yara.sus > tik + 1800) then
 				-- Yardimci program buyuk aracta birkac bloklik kopmayi bosa sayar: tutmazsa bir sonraki delik daha genis
-				local zor = a.zor or 0
-				a.kanit = string.format("&mermi=%.0f&zor=%d", n.miktar, zor)
+				local zor = math.min(6, yara.zor + math.max(0, silah - 1))
+				a.kanit = string.format("&mermi=%.0f&zor=%.0f", n.miktar, zor)
 				a.kok.mermi_son = tik + 120
-				vur(id, 4 + math.min(14, 7 + puan / 20 + zor), isabet_yonu(id, { n }), delik({ n }, math.min(6, 0.5 + puan / 25 + zor)), nil, { guc = 0.2, kir = 0.2 })
+				a.mermi_islenen = n.tik
+				vur(id, math.min(15.4, 4 + math.min(14, 7 + puan / 20 + zor)), isabet_yonu(id, { n }), delik({ n }, math.min(6, 0.5 + puan / 25 + zor)), nil,
+					{ guc = 0.2, kir = 0.2, kat = 1 + 0.15 * zor, yara = yara })
 				a.hasar = {}
 			end
 		end
@@ -2552,6 +2744,7 @@ local function kare_tik()
 	local kare = kare_ms and ms - kare_ms or 17
 	kare_ms = ms
 	kare_ort = kare_ort + (math.min(kare, 250) - kare_ort) * 0.08
+	kare_akis = kare_akis + (math.min(kare, 45) - kare_akis) * 0.08
 	local k = kare_olc
 	if k and tik - k.bas < 600 then
 		local sn = math.floor((tik - k.bas) / 60) + 1
@@ -2818,7 +3011,7 @@ function onVehicleTeleport(id, kisi)
 		return donus_ekle(id, kok)
 	end
 	local a = araclar[id]                                                     -- isinlanma carpma sayilmasin
-	if a then a.teyit = nil a.iz, a.olay, a.hasar, a.mermi, a.korumali = {}, nil, {}, {}, math.max(a.korumali, tik + 60) end
+	if a then a.teyit, a.alt_hasar, a.alt_kare = nil, nil, nil a.iz, a.olay, a.hasar, a.mermi, a.korumali = {}, nil, {}, {}, math.max(a.korumali, tik + 60) end
 	if a and kisi and kisi >= 0 then donus_ekle(id, a.kok) end
 end
 
@@ -2851,6 +3044,44 @@ function onVehicleDespawn(id)
 	end
 end
 
+-- Aracin ayri donen govdelerine (tank kulesi gibi) gelen silah hasari. Oyun, firlatilan fuzeyi de aracin govdesi sayar:
+-- fuze bir kez patlar, kule vurulmaya devam eder. Bu yuzden ilk vurus yalnizca kanittir, hasari sayilmaz; ayni govde yarim
+-- saniyeden sonra yine vurulursa o vurus ve sonrakiler sayilir. 2 dakika vurulmayan govde yeniden kanit ister.
+local function alt_govde_ekle(a, anahtar, h)
+	local l = a.kok.altlar or {}
+	a.kok.altlar = l
+	local g = l[anahtar]
+	if not g or g.son > tik or g.son < tik - 7200 then
+		for k, q in pairs(l) do if q.son > tik or q.son < tik - 7200 then l[k] = nil end end
+		g = { ilk = tik, son = tik, n = 1 }
+		l[anahtar] = g
+	end
+	if g.son ~= tik then
+		g.n = g.n + 1
+		if tik > g.ilk + 30 and (tik > g.son + 6 or g.n >= 5) then g.saglam = true end
+		g.son = tik
+	end
+	if not g.saglam then return end
+	a.alt_hasar = a.alt_hasar or {}
+	SILAH.ekle(a.alt_hasar, h)
+end
+
+local function alt_govde_hasari(a, anahtar, h)
+	if h.miktar < SILAH.MERMI and (a.hiz or 0) > 3 then                 -- giden aracin tekerlegi, paleti ufak ufak hasar alir; patlama bir anda
+		local t = a.alt_kare
+		if not t or t.tik ~= h.tik then
+			t = { tik = h.tik }
+			a.alt_kare = t
+		end
+		local q = t[anahtar] or { n = 0 }
+		t[anahtar] = q
+		q.n = q.n + 1
+		if q.n < SILAH.PATLAMA_BLOK then q[q.n] = h return end
+		if q.n == SILAH.PATLAMA_BLOK then for i = 1, q.n - 1 do alt_govde_ekle(a, anahtar, q[i]) end end
+	end
+	alt_govde_ekle(a, anahtar, h)
+end
+
 function onVehicleDamaged(id, miktar, x, y, z, govde)
 	local a = araclar[id]
 	if not a or tik <= a.sagir then return end          -- kendi aktardigimiz hasari sayma
@@ -2859,23 +3090,42 @@ function onVehicleDamaged(id, miktar, x, y, z, govde)
 	local h = a.toplam[k] or { x = x, y = y, z = z, miktar = 0 }
 	h.miktar = math.min(100, h.miktar + miktar)         -- eksi miktar onarimdir
 	a.toplam[k] = h.miktar > 0 and h or nil
+	if miktar < 0 and h.miktar <= 0 then                 -- tamamen onarildi: eski vurusu ve o yerin zayifligini unut
+		h.onarildi = true
+		for _, r in ipairs(a.kok.yaralar or {}) do
+			if math.max(math.abs(r.x - x), math.abs(r.y - y), math.abs(r.z - z)) <= 4 then r.zor = math.max(0, r.zor - 1) end
+		end
+	end
+	local kaynak = a
 	a = a.bagli and araclar[a.bagli] or a               -- askidaki parcaya gelen darbe ana govdeyi de kirar
-	if miktar > 0 and (govde or 0) == 0 and not a.mesgul and tik >= a.korumali and #a.hasar < 400 then
-		a.hasar[#a.hasar + 1] = { tik = tik, x = x, y = y, z = z, miktar = miktar }
-		if #a.mermi < 400 then a.mermi[#a.mermi + 1] = a.hasar[#a.hasar] end
+	if miktar <= 0 or a.mesgul or tik < a.korumali then return end
+	govde = govde or 0
+	local v = { tik = tik, x = x, y = y, z = z, miktar = miktar, nokta = h }
+	local kapali = g_savedata.silah <= 0                 -- silahlar kapaliyken yalniz carpma icin tutulur
+	if govde ~= 0 then                                   -- kule, kol, tekerlek; ama firlatilmis fuze de olabilir
+		if not kapali then alt_govde_hasari(a, (kaynak ~= a and id .. ":" or "") .. govde, v) end
+	elseif kapali then
+		v.kapali = true
+		if #a.hasar < 400 then a.hasar[#a.hasar + 1] = v end
+	else
+		SILAH.ekle(a.hasar, v)
+		SILAH.mermi_ekle(a.mermi, v)
 	end
 end
 
 function onCreate()
 	g_savedata.idler = g_savedata.idler or {}
 	-- Varsayilanlar. ayar numarasi artinca eski dunya kayitlari da bir kez bu degerlere gecer.
-	local ilk = { esik = 4, guc = 2, savur = 1, kirinti = 5, yangin = 3, otomatik = true }
+	local ilk = { esik = 4, guc = 2, savur = 1, kirinti = 5, yangin = 3, silah = 1, otomatik = true }
 	if g_savedata.ayar == 8 then g_savedata.savur, g_savedata.ayar = ilk.savur, 9 end      -- yalniz savurma degisti
 	for ad, deger in pairs(ilk) do
 		if g_savedata.ayar ~= 9 or g_savedata[ad] == nil then g_savedata[ad] = deger end
 	end
 	g_savedata.ayar = 9
 	g_savedata.sakli = g_savedata.sakli or {}
+	for _, kok in pairs(g_savedata.sakli) do             -- sayac dunya acilinca bastan baslar: eski zamanlari bekleme
+		kok.bas, kok.altlar, kok.yaralar, kok.mermi_son = 0, nil, nil, nil
+	end
 end
 
 local GEREKEN = "1.1"      -- bu eklentinin calisabildigi en eski Shatterworks.exe; exe'nin yenisi gerekince artir
@@ -2998,11 +3248,11 @@ end
 
 -- Eski Turkce komutlar da calisir
 local ESKI_ADLAR = { durum = "status", dogur = "spawn", dusur = "drop", vur = "explode", esik = "threshold", guc = "power",
-	savur = "scatter", kirinti = "debris", yangin = "fire", otomatik = "auto", temizle = "clear" }
+	savur = "scatter", kirinti = "debris", yangin = "fire", silah = "weapons", weapon = "weapons", otomatik = "auto", temizle = "clear" }
 
 local function ayarlar()
 	local g = g_savedata
-	return string.format("threshold %s | power %s | scatter %s | debris %s | fire %s | auto %s", g.esik, g.guc, g.savur, g.kirinti, g.yangin,
+	return string.format("threshold %s | power %s | weapons %s | scatter %s | debris %s | fire %s | auto %s", g.esik, g.guc, g.silah, g.savur, g.kirinti, g.yangin,
 		g.otomatik and "on" or "off")
 end
 
@@ -3017,7 +3267,7 @@ function onCustomCommand(tam, kisi, yonetici, yetkili, komut, alt)
 	if alt == "status" then
 		yaz("Settings: " .. ayarlar(), kisi)
 		iste("/durum", function()
-			yaz("Shatterworks 1.2 hotfix by NC. Helper program connected, ready.", kisi)
+			yaz("Shatterworks 1.3 by NC. Helper program connected, ready.", kisi)
 			yaz("Temporary files: " .. (sonda.dump and "the mod's dump folder" or "the vehicles folder (the dump folder did not work)"), kisi)
 		end, function(n) yaz(n, kisi) end)
 	elseif alt == "pair" and kalan ~= "" then
@@ -3042,6 +3292,10 @@ function onCustomCommand(tam, kisi, yonetici, yetkili, komut, alt)
 	elseif alt == "power" and sayi then
 		g_savedata.guc = math.max(0.2, math.min(4, sayi))
 		yaz("Break power: " .. g_savedata.guc .. " (1 = normal, higher = more blocks and pieces)", kisi)
+	elseif alt == "weapons" and sayi then
+		g_savedata.silah = math.max(0, math.min(5, sayi))
+		if g_savedata.silah <= 0 then for _, b in pairs(araclar) do b.mermi, b.alt_hasar = {}, nil end end
+		yaz("Weapon damage: " .. g_savedata.silah .. " (0 = off, 1 = normal, max 5; use 3-5 for heavily armoured vehicles)", kisi)
 	elseif alt == "fire" and sayi then
 		g_savedata.yangin = math.max(0, math.min(3, sayi))
 		yaz("Crash fire chance: " .. g_savedata.yangin .. " (0 = off, 1 = normal, max 3)", kisi)
@@ -3074,7 +3328,7 @@ function onCustomCommand(tam, kisi, yonetici, yetkili, komut, alt)
 		iste("/bosalt", function() end, function() end)
 		yaz(n .. " vehicles/pieces removed", kisi)
 	else
-		yaz("?shw status | explode <force> | threshold <m/s> | power <0.2-4> | scatter <0-3> | debris <0-5> | fire <0-3> | auto on/off | spawn <vehicle> | drop <vehicle> <meters> | clear | pair <code>", kisi)
+		yaz("?shw status | explode <force> | threshold <m/s> | power <0.2-4> | weapons <0-5> | scatter <0-3> | debris <0-5> | fire <0-3> | auto on/off | spawn <vehicle> | drop <vehicle> <meters> | clear | pair <code>", kisi)
 		yaz("Example: ?shw explode 30", kisi)
 	end
 end

@@ -25,7 +25,8 @@ Addon 1.2 and later need `Shatterworks.exe` 1.1 or newer. If you used an older v
 
 - Whole blocks break off; no block is cut in half
 - Large hulls can split into sections
-- Weapons break off the blocks around the hit; large explosions can split the vehicle (new in 1.2; tried in the game with the rifle so far, other weapons only in simulation)
+- Weapons break off the blocks around the hit, on the hull and on turrets; repeated hits on the same spot break more, so armour can be worn down
+- Adjustable weapon damage, from off to extra strong for heavily armoured vehicles
 - Debris, smoke and fire, depending on the crash and on the fuel or batteries on board
 - Switches, levers, keypads and existing damage normally keep their values on the wreck (see [Known limits](#known-limits))
 - Works with vehicles you build and save yourself
@@ -38,6 +39,7 @@ Addon 1.2 and later need `Shatterworks.exe` 1.1 or newer. If you used an older v
 | `?shw status` | Shows the connection and the current settings | |
 | `?shw threshold <m/s>` | Impact speed at which vehicles start to break | 4 |
 | `?shw power <0.2-4>` | How much breaks | 2 |
+| `?shw weapons <0-5>` | How strongly weapons break vehicles (0 = off, 3-5 for heavy armour) | 1 |
 | `?shw scatter <0-3>` | How far pieces are thrown | 1 |
 | `?shw debris <0-5>` | Amount of small debris | 5 |
 | `?shw fire <0-3>` | How easily fires start | 3 |
@@ -86,6 +88,8 @@ Get-FileHash .\Shatterworks.exe
 - Wheel and pivot joints do not break
 - Levers go back to their starting position when an attached extra part breaks together with the main vehicle, or when the game does not write the vehicle's state file in time. At most 200 switched-on buttons are carried over.
 - Engine speed, seat control axes and microcontroller memory reset after a break, so a running engine may have to be started again
+- Weapon damage was measured in the game with the machine gun, light autocannon and rocket launcher; the largest cannons and warheads are still estimates
+- The first hit on a turret or other separately moving part does not count; breaking starts with the next one. Light bullets do not count on such parts while the vehicle is moving.
 - Pieces that have already broken off do not break again
 - Some small debris can still sink into the ground; most of it is removed automatically
 - After `?reload_scripts`, spawn your vehicles again
