@@ -14,7 +14,7 @@ Crash a vehicle, or hit it with a weapon, and it comes apart block by block. How
 2. Download `Shatterworks.exe` from the [latest release](../../releases/latest).
 3. Run `Shatterworks.exe` and keep its window open while you play.
 4. Create a new world in Stormworks and enable the **Shatterworks** addon.
-5. Type `?shw status` in the game chat. It should say that the helper is connected. (If the game asks for a pairing code, type the one shown in the helper window: `?shw pair ABCD-EFGH`.)
+5. Type `?shw status` in the game chat. It should say that the helper program is **ACTIVE**. (If the game asks for a pairing code, type the one shown in the helper window: `?shw pair ABCD-EFGH`.)
 6. Spawn a vehicle from the workbench and crash it.
 
 Start the helper before you spawn a vehicle. If you restart the helper, spawn your vehicles again.
@@ -29,6 +29,8 @@ Addon 1.2 and later need `Shatterworks.exe` 1.1 or newer. If you used an older v
 - Adjustable weapon damage, from off to extra strong for heavily armoured vehicles
 - Debris, smoke and fire, depending on the crash and on the fuel or batteries on board
 - Switches, levers, keypads and existing damage normally keep their values on the wreck (see [Known limits](#known-limits))
+- Very hard crashes cut the electrical power of the wreck, so motorised pivots do not keep spinning it
+- Optional NPC passengers: depending on the crash, they can be thrown out, injured or killed
 - Works with vehicles you build and save yourself
 - Your original vehicle files are never changed
 
@@ -36,7 +38,10 @@ Addon 1.2 and later need `Shatterworks.exe` 1.1 or newer. If you used an older v
 
 | Command | What it does | Default |
 |---|---|---|
-| `?shw status` | Shows the connection and the current settings | |
+| `?shw help` | Lists all commands, one per line | |
+| `?shw status` | Shows the version, whether the helper program is active, and the current settings | |
+| `?shw npc full/half/<number>/clear` | Puts NPCs in all empty seats, in up to half of the seats or in that many random seats, or removes them | |
+| `?shw message show/hide` | Shows or hides the texts after a crash | show |
 | `?shw threshold <m/s>` | Impact speed at which vehicles start to break | 4 |
 | `?shw power <0.2-4>` | How much breaks | 2 |
 | `?shw weapons <0-5>` | How strongly weapons break vehicles (0 = off, 3-5 for heavy armour) | 1 |
@@ -47,7 +52,7 @@ Addon 1.2 and later need `Shatterworks.exe` 1.1 or newer. If you used an older v
 | `?shw explode <force>` | Breaks a vehicle on command, for example `?shw explode 30` | |
 | `?shw spawn <vehicle>` | Spawns a saved vehicle | |
 | `?shw drop <vehicle> <meters>` | Drops a saved vehicle from a height | |
-| `?shw clear` | Removes the pieces **and the hidden original vehicle** | |
+| `?shw clear` | Removes the pieces, the vehicles spawned by the addon, the NPCs **and the hidden original vehicle** | |
 | `?shw pair <code>` | Connects to the helper by hand, only if the game asks for it | |
 
 ## What the helper program does
@@ -91,7 +96,9 @@ Get-FileHash .\Shatterworks.exe
 - Weapon damage was measured in the game with the machine gun, light autocannon and rocket launcher; the largest cannons and warheads are still estimates
 - The first hit on a turret or other separately moving part does not count; breaking starts with the next one. Light bullets do not count on such parts while the vehicle is moving.
 - Pieces that have already broken off do not break again
-- Some small debris can still sink into the ground; most of it is removed automatically
+- Some small pieces can still sink into the ground; most of them are brought back or removed automatically
+- Many seated NPCs lower the frame rate. The game itself causes this; use a smaller number if it slows down
+- The power cut may not work if infinite batteries are turned on in the world settings (not tested)
 - After `?reload_scripts`, spawn your vehicles again
 
 ## Troubleshooting

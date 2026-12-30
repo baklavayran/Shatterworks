@@ -152,9 +152,11 @@ end
 
 local function sil(id)
 	yangin_sil(id)
+	SILAH.npc_temizle(id)
 	server.despawnVehicle(id, true)
 	g_savedata.idler[tostring(id)] = nil
 	araclar[id], yuklu[id] = nil, nil
+	SILAH.enkaz_sil(id)
 end
 
 -- Yardimci programin bellekte tuttugu araclar. Oyunda hicbir seyin kullanmadigi ad iki bakista ust uste bosta gorulurse biraktirilir.
@@ -259,7 +261,7 @@ local function icindekiler(id)
 		end
 	end
 	for _, y in ipairs(yolcular) do
-		if not var[y.kim] and kisinin_araci(y.kim) == id then
+		if not var[y.kim] and not SILAH.npc(y.kim) and kisinin_araci(y.kim) == id then
 			liste[#liste + 1] = { kim = y.kim }
 			var[y.kim] = true
 		end
@@ -269,16 +271,30 @@ end
 
 local function yolcu_ekle(kim, e, pos)
 	for i = #yolcular, 1, -1 do if yolcular[i].kim == kim then table.remove(yolcular, i) end end
+	local n = SILAH.npc(kim)
+	if n then n.a, n.x, n.y, n.z, n.bekler = e, pos.x, pos.y, pos.z, true end
+	local kaynak = kisinin_araci(kim)
 	server.setSeated(kim, e, pos.x, pos.y, pos.z)
-	yolcular[#yolcular + 1] = { kim = kim, arac = e, x = pos.x, y = pos.y, z = pos.z, bas_tik = tik, son = tik + 60, deneme = 1 }
+	yolcular[#yolcular + 1] = { kim = kim, kaynak = kaynak, arac = e, x = pos.x, y = pos.y, z = pos.z, bas_tik = tik, son = tik + 60, deneme = 1 }
 end
 
 -- Gectigi dogrulanana kadar her tik yeniden oturt
 local function yolcu_tik()
 	for i = #yolcular, 1, -1 do
 		local y = yolcular[i]
-		if kisinin_araci(y.kim) == y.arac or tik > y.son then
+		local v = kisinin_araci(y.kim)
+		local oturdu = v == y.arac
+		if v and not oturdu and v ~= y.kaynak then             -- bu arada baska bir araca binmis: geri cekme
 			table.remove(yolcular, i)
+			local n = SILAH.npc(y.kim)
+			if n then n.a, n.bekler, n.yeni = v, nil, nil end
+		elseif oturdu or tik > y.son then
+			table.remove(yolcular, i)
+			local n = SILAH.npc(y.kim)
+			if n then n.bekler = nil end
+			if n and n.yeni then
+				if oturdu then n.yeni = nil else SILAH.npc_sil(y.kim) SILAH.npc_olmadi = SILAH.npc_olmadi + 1 end
+			end
 		elseif tik > y.bas_tik then
 			y.deneme = y.deneme + 1
 			en_cok_deneme = math.max(en_cok_deneme, y.deneme)
@@ -293,6 +309,183 @@ local function yolcu_tik()
 	end
 end
 
+-- Koltuklara oturtulan NPC'ler (?shw npc). Kopmada koltuklariyla birlikte kopan parcaya gecerler.
+-- g_savedata.npc: nesne -> { a = oturdugu arac, kok = oyuncunun biraktigi asil arac, x, y, z = koltugun tasarimdaki yeri }
+SILAH.npc_sira, SILAH.npc_olmadi = {}, 0
+SILAH.KIYAFET = { 11, 11, 11, 6, 6, 1, 1, 5, 7, 8, 9 }
+function SILAH.npc_yaz(n) return n .. (n == 1 and " NPC" or " NPCs") end
+function SILAH.npc(kim) return g_savedata.npc and g_savedata.npc[tostring(kim)] end
+function SILAH.npc_sil(kim)
+	g_savedata.npc[tostring(kim)] = nil
+	for i = #yolcular, 1, -1 do if yolcular[i].kim == kim then table.remove(yolcular, i) end end
+	for _, o in pairs(server.getPlayers() or {}) do if server.getPlayerCharacterID(o.id) == kim then return end end      -- numara bir oyuncununsa dokunma
+	server.despawnObject(kim, true)
+end
+-- id: kalkan arac (nil: hepsi). Iceride oturanlar ve o aractan dusmus olanlar gider
+function SILAH.npc_temizle(id)
+	local l = {}
+	for k, n in pairs(g_savedata.npc or {}) do
+		local v = id and n.kok ~= id and n.a == id and kisinin_araci(tonumber(k))
+		if v and v ~= id and not n.bekler then n.a = v                       -- coktan baska araca gecmis
+		elseif not id or n.a == id or n.kok == id then l[#l + 1] = tonumber(k) end
+	end
+	for _, k in ipairs(l) do SILAH.npc_sil(k) end
+	for i = #SILAH.npc_sira, 1, -1 do
+		local n = SILAH.npc_sira[i]
+		if not id or n.a == id or n.kok == id then table.remove(SILAH.npc_sira, i) end
+	end
+	return #l
+end
+function SILAH.oyuncu_koltugu(id, m)
+	for _, o in ipairs(icindekiler(id)) do
+		local p, ok = server.getObjectPos(o.kim)
+		if ok and mesafe(p, m) < 0.8 then return true end
+	end
+	return false
+end
+function SILAH.npc_tik()
+	SILAH.npc_can_tik()
+	SILAH.npc_ucus_tik()
+	local n = SILAH.npc_sira[1]
+	if n and tik >= n.bas and tik % 2 == 0 then                            -- 118 koltuklu ucakta oyun takilmasin: iki karede bir kisi
+		table.remove(SILAH.npc_sira, 1)
+		local a = araclar[n.a]
+		local m, ok = server.getVehiclePos(n.a, n.x, n.y, n.z)
+		if a and not a.mesgul and yuklu[n.a] and ok and not SILAH.oyuncu_koltugu(n.a, m) then
+			local kim, oldu = server.spawnCharacter(m, SILAH.KIYAFET[math.random(#SILAH.KIYAFET)])
+			if oldu and kim then
+				g_savedata.npc[tostring(kim)] = { a = n.a, kok = n.kok, x = n.x, y = n.y, z = n.z, yeni = true }
+				server.setCharacterData(kim, 100, true, false)
+				yolcu_ekle(kim, n.a, n)
+			else
+				SILAH.npc_olmadi = SILAH.npc_olmadi + 1
+			end
+		end
+	end
+	if SILAH.npc_olmadi > 0 and not n and #yolcular == 0 then
+		yaz(SILAH.npc_yaz(SILAH.npc_olmadi) .. " could not be seated")
+		SILAH.npc_olmadi = 0
+	end
+	if tik % 60 == 0 then
+		for k, q in pairs(g_savedata.npc or {}) do
+			local v = not q.bekler and kisinin_araci(tonumber(k))
+			if q.tekrar and not v then
+				if yuklu[q.tekrar] then q.a = q.tekrar q.tekrar = nil yolcu_ekle(tonumber(k), q.a, { x = q.x, y = q.y, z = q.z }) end
+			elseif not q.bekler then q.a, q.tekrar, q.yeni = v, nil, nil end
+		end
+	end
+end
+-- NPC'ye zarar: can 0 olursa olur. Kopmada once yerine oturur, sonra yaralanir (olen kisi koltuga oturtulamayabilir)
+function SILAH.npc_yarala(kim, n, can)
+	if n.olu then return end
+	local b = server.getCharacterData(kim)
+	can = math.max(0, math.floor(math.min(can, b and b.hp or 100)))
+	n.olu = can <= 0 or nil
+	server.setCharacterData(kim, can, true, false)
+end
+-- Mermi, patlama ve darbe, 2 metre yakinindaki NPC'yi yaralar. Hasar olaylari bir karede toplanip bir kez islenir
+SILAH.npc_vurus, SILAH.bos = {}, {}
+function SILAH.npc_vuruldu(id, x, y, z, miktar)
+	if miktar < 3 or SILAH.enkaz[id] or not next(g_savedata.npc or {}) then return end
+	local l = SILAH.npc_vurus[id] or {}
+	SILAH.npc_vurus[id] = l
+	if #l < 60 then l[#l + 1] = { x, y, z, miktar } end
+end
+function SILAH.npc_can_tik()
+	for k, n in pairs(g_savedata.npc or {}) do
+		local kim = tonumber(k)
+		if n.can and not n.bekler and not n.tekrar then
+			SILAH.npc_yarala(kim, n, n.can)
+			if n.uc and n.olu then SILAH.npc_firlat(kim, n.uc) end
+			n.can, n.uc = nil, nil
+		end
+		local zarar = 0
+		for _, v in ipairs(not n.olu and SILAH.npc_vurus[n.a or 0] or SILAH.bos) do
+			local u = math.sqrt((v[1] - n.x) ^ 2 + (v[2] - n.y) ^ 2 + (v[3] - n.z) ^ 2)
+			if u < 8 then zarar = zarar + v[4] * 3 * (1 - u / 8) end
+		end
+		if zarar >= 1 and kisinin_araci(kim) == n.a then
+			local b = server.getCharacterData(kim)
+			SILAH.npc_yarala(kim, n, (b and b.hp or 100) - zarar)
+		end
+	end
+	SILAH.npc_vurus = {}
+end
+-- Yeniden yuklenecek aractaki NPC'ler de geri oturtulsun
+function SILAH.npc_oturanlar(id, liste, gecen)
+	for k, n in pairs(g_savedata.npc or {}) do
+		local kim = tonumber(k)
+		if not gecen[kim] and kisinin_araci(kim) == id then
+			gecen[kim] = true
+			liste[#liste + 1] = { kim = kim, pos = { x = n.x, y = n.y, z = n.z } }
+		end
+	end
+end
+-- Kopma: her NPC koltugunun gittigi parcaya. Koltugu yok olduysa oldugu yerde disari duser
+function SILAH.npc_aktar(d, koltuklar, eskide, gecen)
+	if not next(g_savedata.npc or {}) then return end
+	for _, k in pairs(koltuklar) do                                       -- biri onu baska koltuga oturtmus olabilir
+		local n = k.pos and k.seated_id and SILAH.npc(k.seated_id)
+		if n and eskide(kisinin_araci(k.seated_id)) then n.x, n.y, n.z = k.pos.x, k.pos.y, k.pos.z end
+	end
+	local dolu, onceki = {}, nil
+	-- Kurtulma sansi gercekteki gibi hiza bagli: 10 m/s %83, 15 m/s %65, 20 m/s %40, 30 m/s %8, 36 m/s ve ustu %3. Kurtulan da hiza gore yaralanir
+	local hiz, carpma = SILAH.npc_siddet(d), not (d.zaman and d.zaman.isabet)
+	local sans = math.max(0.03, 1 / (1 + math.exp((hiz - 18) / 5)))
+	local kisi, sag = 0, 0
+	for k, n in pairs(g_savedata.npc) do
+		local kim = tonumber(k)
+		gecen[kim] = true
+		local v = kisinin_araci(kim)
+		if not n.bekler then n.a = v end                                  -- olup koltuktan dusen, eski aracla birlikte silinmesin
+		if eskide(v) or not v and n.bekler and eskide(n.a) then
+			local eski = v or n.a
+			d.npc = true
+			n.kok, n.yeni = d.kok.oyuncu, nil
+			local function dene(e)
+				local yer = e .. ":" .. n.x .. ":" .. n.y .. ":" .. n.z
+				if dolu[yer] then return end
+				local _, var = server.getVehicleSeat(e, n.x, n.y, n.z)
+				if not var then return end
+				dolu[yer], onceki = true, e
+				yolcu_ekle(kim, e, { x = n.x, y = n.y, z = n.z })
+				return true
+			end
+			local oldu = onceki and dene(onceki)                              -- yan yana koltuklar cogu zaman ayni parcada
+			for _, e in ipairs(oldu and {} or d.idler) do
+				if e ~= onceki and dene(e) then oldu = true break end
+			end
+			if not oldu then
+				for i = #yolcular, 1, -1 do if yolcular[i].kim == kim then table.remove(yolcular, i) end end
+				n.a, n.bekler = nil, nil
+				local m, ok = server.getVehiclePos(eski, n.x, n.y, n.z)
+				if ok then server.setObjectPos(kim, konumla(m, m[13], m[14] + 1, m[15])) end
+			end
+			if carpma and not n.olu then
+				kisi = kisi + 1
+				local yasar = math.random() < sans * (oldu and 1 or 0.5)      -- disari savrulanin sansi yari yariya
+				n.can = yasar and math.max(10, 100 - hiz * (1 + 2.5 * math.random())) or 0
+				if yasar then sag = sag + 1 end
+				if not oldu then SILAH.npc_firlat(kim, SILAH.npc_hiz(d)) elseif not yasar then n.uc = SILAH.npc_hiz(d, n.a) end
+			end
+		end
+	end
+	if kisi > 0 and g_savedata.mesaj then yaz(sag .. " of " .. SILAH.npc_yaz(kisi) .. " survived") end
+end
+-- Asil arac yukari cikmadan NPC'ler de inmis olsun; yarim saniyede inmeyen silinir, kopma geri alinmaz
+function SILAH.npc_bekle(id, kok)
+	if kok.asama ~= 1 or not next(g_savedata.npc or {}) then return false end
+	kok.npc_son = kok.npc_son or tik + 30
+	local eski, l = { [id] = true }, {}
+	for _, e in ipairs(kok.takim or {}) do eski[e] = true end
+	for k in pairs(g_savedata.npc) do
+		if eski[kisinin_araci(tonumber(k)) or 0] then l[#l + 1] = tonumber(k) end
+	end
+	if tik <= kok.npc_son then return #l > 0 end
+	for _, k in ipairs(l) do SILAH.npc_sil(k) end
+	return false
+end
+
 local function enkaz_sil(kok)
 	for _, e in ipairs(kok.parcalar) do sil(e) end
 	if kok.govde then sil(kok.govde) end
@@ -300,6 +493,7 @@ local function enkaz_sil(kok)
 end
 
 local function tezgaha_dondu(id, kok)
+	SILAH.npc_temizle(id)
 	g_savedata.sakli[tostring(id)] = nil
 	enkaz_sil(kok)
 	server.setVehicleInvulnerable(id, false)
@@ -367,7 +561,9 @@ local function bosalma_tik()
 			for _, e in ipairs(kok.takim or {}) do
 				for _, k in ipairs(icindekiler(e)) do ic[#ic + 1] = k end
 			end
-			if #ic == 0 then
+			if #ic == 0 and SILAH.npc_bekle(id, kok) then
+				kok.temiz = 0
+			elseif #ic == 0 then
 				kok.temiz = (kok.temiz or 0) + 1
 				if kok.asama == 1 and kok.temiz >= 3 then
 					kok.asama, kok.olculdu, kok.bas = 2, nil, tik
@@ -553,19 +749,54 @@ local function dolgu_bul(kure)
 	return l
 end
 
+-- Buyuk parcanin 64 kuresi seyrek kalir: ince genis levhada kurelerin arasi metrelerce bos gorunuyor, oteki parca oradan
+-- icine giriyordu. Komsu kurelerin arasini ayni kalinlikta kurelerle doldur.
+function SILAH.sikla(kure)
+	local n, toplam = #kure, 0
+	if n < 12 then return end
+	for i = 1, n do
+		local en, p = 1e9, kure[i]
+		for k = 1, n do
+			if k ~= i then
+				local q = kure[k]
+				en = math.min(en, (p[1] - q[1]) ^ 2 + (p[2] - q[2]) ^ 2 + (p[3] - q[3]) ^ 2)
+			end
+		end
+		toplam = toplam + math.sqrt(en)
+	end
+	local sinir = toplam / n * 2.4             -- gercek carpma kaydinda 1.8 govdenin uclarini acikta birakiyordu
+	for i = 1, n - 1 do
+		local p = kure[i]
+		for k = i + 1, n do
+			local q = kure[k]
+			local r = math.min(p[4], q[4])
+			local u = math.sqrt((p[1] - q[1]) ^ 2 + (p[2] - q[2]) ^ 2 + (p[3] - q[3]) ^ 2)
+			if u < sinir and u > (p[4] + q[4]) * 1.1 then
+				local m = math.min(3, math.max(1, math.floor((u - p[4] - q[4]) / (2 * r) + 0.5)))
+				for j = 1, m do
+					local a = j / (m + 1)
+					kure[#kure + 1] = { p[1] + (q[1] - p[1]) * a, p[2] + (q[2] - p[2]) * a, p[3] + (q[3] - p[3]) * a, r }
+					if #kure >= 200 then return end
+				end
+			end
+		end
+	end
+end
+
 local TEMASSIZ = 5         -- kopan parcalarin birbirini itmesinin yok sayildigi sure (saniye)
 local function cisim_ekle(id, p, merkez)
 	if not merkez or not p.kure or #p.kure == 0 then return end
-	local c = { id = id, kure = {}, boy = 0, hucre = p.hucre, kirinti = p.kirinti, son = tik + 1200, bak = -99, ilk = {}, izin = {}, icte = {} }
+	local c = { id = id, kure = {}, boy = 0, hucre = p.hucre, kirinti = p.kirinti, son = tik + 1500, bak = -99, kont = tik - id % 3, ilk = {}, izin = {}, icte = {} }
 	for i, k in ipairs(p.kure) do
 		local q = { (k[1] - merkez[1]) / 4, (k[2] - merkez[2]) / 4, (k[3] - merkez[3]) / 4, k[4] / 4 }
 		c.kure[i] = q
 		c.boy = math.max(c.boy, math.sqrt(q[1] ^ 2 + q[2] ^ 2 + q[3] ^ 2) + q[4])
 	end
+	if not c.kirinti then SILAH.sikla(c.kure) end
 	c.dolgu = {}
 	if not c.kirinti and p.hucre >= 150 and #c.kure >= 8 then dolacak[#dolacak + 1] = c end      -- her karede bir tane hesaplanir
 	c.orta, c.dogum = p.orta, tik
-	if not c.kirinti then nobet_son = tik + TEMASSIZ * 60 end
+	if not c.kirinti then nobet_son = tik + TEMASSIZ * 290 end
 	cisimler[id] = c
 end
 
@@ -580,7 +811,177 @@ local function orta_konum(id, c)
 end
 
 local function cisim_koy(c, m)
+	-- Ayni pozda dunya kurelerini tekrar hesaplama. Donus de ayni olmali.
+	local o = c.m
+	if o and o[13] == m[13] and o[14] == m[14] and o[15] == m[15]
+		and o[1] == m[1] and o[2] == m[2] and o[3] == m[3] and o[5] == m[5] and o[6] == m[6] and o[7] == m[7]
+		and o[9] == m[9] and o[10] == m[10] and o[11] == m[11] then
+		c.bak = tik
+		return
+	end
+	-- Kure onbellegi tam eslesme ister. Dinlenme karari ise milimlik oynamalari kaldirir.
+	local s = c.dinlen
+	if not s or (m[13]-s[13])^2 + (m[14]-s[14])^2 + (m[15]-s[15])^2 > 0.0001
+		or c.boy*c.boy*((m[1]-s[1])^2+(m[2]-s[2])^2+(m[3]-s[3])^2+(m[5]-s[5])^2+(m[6]-s[6])^2+(m[7]-s[7])^2) > 0.0001 then
+		c.dinlen, c.dinlen_tik = m, tik
+	end
+	c.degisti = tik
 	c.m, c.bak, c.nokta, c.ic_nokta = m, tik, nil, nil
+end
+
+-- Oyun, dogduktan 5 saniye sonra yere ya da baska parcaya yaslanan enkaza her karede carpma hasari yazmaya baslar: buyuk
+-- parcada saniyede 200.000 kez. Oyun saniyede 10 kareye duser, duran govde de vurulmus sanilip yeniden kirilirdi.
+-- Boyle surekli ezilen, duran enkaz parcasi bir sure hasar almaz; yerinden oynarsa ya da suresi dolunca yeniden alir.
+SILAH.enkaz, SILAH.degen, SILAH.kapali = {}, {}, {}
+SILAH.KAPALI_SURE = { 900, 3600, 10800 }
+function SILAH.enkaz_ekle(id) SILAH.enkaz[id] = SILAH.enkaz[id] or { olay = 0, kare = 0, son = -100, bas = 0, kez = 0, dogum = tik, takla = 0, sakin = 0, tit = 0, kal = 0 } end
+function SILAH.enkaz_sil(id)
+	SILAH.enkaz[id], SILAH.degen[id], SILAH.kapali[id] = nil, nil, nil
+	if SILAH.eski then SILAH.eski[id] = nil end
+	if g_savedata.kapali then g_savedata.kapali[tostring(id)] = nil end
+end
+function SILAH.degdi(id, s)                      -- her hasar olayinda cagrilir: ucuz kalmali
+	if s.son ~= tik then
+		if tik - s.son > 3 then s.bas, s.olay, s.kare, s.yer, s.bak = tik, 0, 0, nil, nil end
+		s.son, s.kare, s.anlik = tik, s.kare + 1, 0
+		SILAH.degen[id] = s
+	end
+	s.olay, s.anlik = s.olay + 1, s.anlik + 1
+	-- Yoklamak icin yeni acildi, sel aninda geri geldi: karenin sonunu bekleme, oyun takilmasin
+	if s.anlik == 300 and s.acildi and tik - s.acildi < 10 then SILAH.kapat(id, s) end
+end
+function SILAH.kapat(id, s, m)
+	local ok = true
+	if not m then m, ok = server.getVehiclePos(id) end
+	if not ok then return end
+	s.kez = math.min(#SILAH.KAPALI_SURE, s.kez + 1)
+	s.ac, s.yer, s.bak = tik + SILAH.KAPALI_SURE[s.kez], { m[13], m[14], m[15] }, tik
+	SILAH.degen[id], SILAH.kapali[id] = nil, s
+	server.setVehicleInvulnerable(id, true)
+	g_savedata.kapali[tostring(id)] = true
+	local a = araclar[id]
+	if a then a.hasar, a.mermi, a.alt_hasar, a.alt_kare = {}, {}, nil, nil end
+end
+-- Silah kararindan once kisa bir bekleme: patlama ve mermi bir anda biter, yaslanma her karede surer
+function SILAH.yaslaniyor(id)
+	local s = SILAH.enkaz[id]
+	if not s or tik - s.son > 2 then return false end
+	local sure = tik - s.bas + 1
+	return sure <= 3 or sure <= 90 and s.kare >= sure * 0.6
+end
+function SILAH.yaslanma_tik()
+	for id, s in pairs(SILAH.degen) do
+		local sure = tik - s.bas
+		if tik - s.son > 3 then SILAH.degen[id] = nil
+		elseif not s.yer then
+			local m, ok = server.getVehiclePos(id)
+			if ok then s.yer, s.bak = { m[13], m[14], m[15] }, tik end
+		elseif s.kare >= 2 and s.kare >= sure * 0.6 and (s.olay >= 300 * s.kare or sure >= (s.kez > 0 and 2 or 5) and s.olay >= 40 * s.kare
+			or sure >= 30 and s.kare >= sure * 0.8) then
+			local m, ok = server.getVehiclePos(id)
+			if ok and tik > s.bak then
+				local yol = math.sqrt((m[13] - s.yer[1]) ^ 2 + (m[14] - s.yer[2]) ^ 2 + (m[15] - s.yer[3]) ^ 2)
+				if yol * 60 / (tik - s.bak) < 3 then                        -- duruyor: hasari kapat
+					SILAH.kapat(id, s, m)
+				elseif tik - s.bak >= 10 then s.yer, s.bak = { m[13], m[14], m[15] }, tik end
+			end
+		end
+	end
+	for id, s in pairs(SILAH.kapali) do
+		if tik >= s.ac or (tik + id) % 15 == 0 then
+			local m, ok = server.getVehiclePos(id)
+			local git = false
+			if ok and s.yer then
+				local yol = math.sqrt((m[13] - s.yer[1]) ^ 2 + (m[14] - s.yer[2]) ^ 2 + (m[15] - s.yer[3]) ^ 2)
+				local o = s.onceki or m
+				local hiz = math.sqrt((m[13] - o[13]) ^ 2 + (m[14] - o[14]) ^ 2 + (m[15] - o[15]) ^ 2) * 60 / math.max(1, tik - (s.onceki_tik or tik))
+				s.onceki, s.onceki_tik = m, tik
+				git = yol > 6 or hiz > 3                            -- yamacta agir agir kayan enkaz sayilmaz
+			end
+			if git or tik >= s.ac then
+				SILAH.kapali[id] = nil
+				s.onceki, s.onceki_tik, s.son, s.acildi = nil, nil, -100, not git and tik or nil
+				server.setVehicleInvulnerable(id, false)
+				g_savedata.kapali[tostring(id)] = nil
+			end
+		end
+	end
+end
+
+-- Kendi kendine takla atan enkaz: motorlu mafsalli bir mekanizma (inis takimi gibi) kopan kucuk parcada kendi govdesiyle
+-- guresir, oyun bunu harekete cevirir ve parca hic durmaz. Oldugu yerde donup duran, icinde kimse olmayan parcanin once
+-- akuleri bosaltilir (mafsallar gucsuz kalsin), yetmezse hizi sifirlanip oldugu yere konur.
+function SILAH.takla_tik()
+	for id, s in pairs(SILAH.enkaz) do
+		if (tik + id) % 15 == 0 and tik - s.dogum >= 480 and s.sakin < 4 and yuklu[id] then
+			local m, ok = server.getVehiclePos(id)
+			local o = s.durus
+			if ok and not o then s.durus, s.durus_tik = m, tik
+			elseif ok then
+				local iz = m[1] * o[1] + m[2] * o[2] + m[3] * o[3] + m[5] * o[5] + m[6] * o[6] + m[7] * o[7] + m[9] * o[9] + m[10] * o[10] + m[11] * o[11]
+				if (m[13] - o[13]) ^ 2 + (m[14] - o[14]) ^ 2 + (m[15] - o[15]) ^ 2 > 225 or tik - s.durus_tik > 600 then
+					s.durus, s.durus_tik, s.takla = m, tik, 0                    -- yol aliyor ya da duruyor
+				elseif iz < 0.65 then                                            -- son durusundan 100 dereceden cok dondu
+					s.durus, s.durus_tik, s.takla = m, tik, s.takla + 1
+					if s.takla >= (s.sakin > 0 and 3 or 4) then
+						s.takla = 0
+						SILAH.sakinlestir(id, s, m)
+					end
+				end
+			end
+		end
+	end
+end
+function SILAH.sakinlestir(id, s, m)
+	local bilgi, ok = server.getVehicleComponents(id)
+	if not ok or not bilgi or #icindekiler(id) > 0 then return end
+	if (bilgi.voxels or 0) < 40 then s.sakin = 4 return end
+	s.sakin = s.sakin + 1
+	if s.sakin == 1 then
+		local n = 0
+		for _, b in pairs(bilgi.components and bilgi.components.batteries or {}) do
+			if b.pos then n = n + 1 server.setVehicleBattery(id, b.pos.x, b.pos.y, b.pos.z, 0) end
+		end
+		if n > 0 then return end
+		s.sakin = 2
+	end
+	SILAH.kaldir(id, s, m)
+end
+
+-- Enkaz bir daha kirilinca once kopmus parcalar hala orada yatiyor: takibi bitmis olsa da yeniden say, yoksa yeni
+-- parcalar onlarin icine konuyordu. Suresi suren parcalarin da ayrilma suresi bastan baslar.
+SILAH.eski = {}
+function SILAH.tazele(c)
+	c.dogum, c.son = tik, tik + 1500
+	c.itme, c.yine, c.tekrar, c.yine_tik, c.tarandi = 0, 0, 0, nil, nil
+	c.kac, c.engel, c.dur, c.dur_tik, c.olcum, c.atla = nil, nil, nil, nil, nil, nil
+end
+function SILAH.hatirla(d)
+	local g, yeni = cisimler[d.idler[1]], {}
+	if not g or not g.m then return end
+	for _, e in ipairs(d.idler) do yeni[e] = true end
+	local function yakin(c, m)
+		local t = c.boy + g.boy + 25
+		return (m[13] - g.m[13]) ^ 2 + (m[14] - g.m[14]) ^ 2 + (m[15] - g.m[15]) ^ 2 < t * t
+	end
+	local tazele = SILAH.tazele
+	SILAH.gec_son = tik + 10800
+	for id, c in pairs(cisimler) do
+		if not yeni[id] and not c.kirinti and not c.inis and c.m and (not c.u or c.u.birakildi) and yakin(c, c.m) then tazele(c) end
+	end
+	for id, c in pairs(SILAH.eski) do
+		local m, ok = orta_konum(id, c)
+		if not ok then
+			SILAH.eski[id] = nil
+		elseif yuklu[id] and yakin(c, m) then
+			SILAH.eski[id] = nil
+			tazele(c)
+			c.u, c.inis, c.icte, c.izin, c.ilk = nil, nil, {}, {}, {}
+			cisim_koy(c, m)
+			cisimler[id] = c
+			nobet_son = math.max(nobet_son, tik + TEMASSIZ * 290)
+		end
+	end
 end
 
 local function dunyaya(m, kure)
@@ -619,8 +1020,9 @@ local function yetisen(l, x, y, z, boy)
 end
 
 -- b'nin ici (pb kureleri) a icin dolu sayilsin mi? Icinde dogan parca (koltuk, motor) cikana kadar yalniz kabuga bakar.
-local function ici_dolu(a, b, pa, pb)
+local function ici_dolu(a, b, pa, pb, deneme)
 	local s = a.icte[b.id]
+	if deneme then return s == false end  -- sanal hedef, gercek giris/cikis durumunu degistirmesin
 	if s == false then return true end
 	if s and tik < s then return false end               -- az once icerideydi: her karede yeniden bakma
 	for _, p in ipairs(pa) do
@@ -637,7 +1039,7 @@ local function ici_dolu(a, b, pa, pb)
 end
 
 -- a, (dx,dy,dz) kadar kayarsa b'nin ne kadar icine girer? Derinlik ve disari yonu
-local function girme(a, b, dx, dy, dz, pay)
+local function girme(a, b, dx, dy, dz, pay, deneme)
 	local en, nx, ny, nz, top = 0, 0, 0, 0, 0
 	local function bak(pa, pb)
 		for i = 1, #pa do
@@ -665,11 +1067,11 @@ local function girme(a, b, dx, dy, dz, pay)
 	if kare_ort < YAVAS then
 		if #b.dolgu > 0 and #pa > 0 then
 			local ic = yetisen(ic_noktalar(b), ax, ay, az, a.boy + pay)
-			if #ic > 0 and ici_dolu(a, b, pa, ic) then bak(pa, ic) end
+			if #ic > 0 and ici_dolu(a, b, pa, ic, deneme) then bak(pa, ic) end
 		end
 		if #a.dolgu > 0 and #pb > 0 then
 			local ic = yetisen(ic_noktalar(a), bx, by, bz, b.boy + pay)
-			if #ic > 0 and ici_dolu(b, a, pb, ic) then bak(ic, pb) end
+			if #ic > 0 and ici_dolu(b, a, pb, ic, deneme) then bak(ic, pb) end
 		end
 	end
 	local boy = math.sqrt(nx * nx + ny * ny + nz * nz)
@@ -764,7 +1166,20 @@ local function ayrilma(c, sinir, buyukler)
 	local en, ex, ey, ez, x, y, z = 0, 0, 0, 0, 0, 0, 0
 	for _, b in ipairs(komsular(c, 0, 0, 0, 0)) do
 		if sayilir(c, b) and (not buyukler or b.hucre > c.hucre or b.hucre == c.hucre and b.id < c.id) then
-			local derin, nx, ny, nz = girme(c, b, 0, 0, 0, 0)
+			local derin, nx, ny, nz
+			-- Iki sabit parca icin onceden olculen derinligi kullan. Gecici dolgu kararlarini saklama.
+			if buyukler and c.degisti < tik and b.degisti < tik and not c.icte[b.id] and not b.icte[c.id] and kare_ort < YAVAS then
+				c.olcum = c.olcum or {}
+				local r = c.olcum[b.id]
+				if r and r.a == c.degisti and r.b == b.degisti and r.da == c.dolgu_tik and r.db == b.dolgu_tik then
+					derin, nx, ny, nz = r[1], r[2], r[3], r[4]
+				else
+					derin, nx, ny, nz = girme(c, b, 0, 0, 0, 0)
+					c.olcum[b.id] = {derin, nx, ny, nz, a=c.degisti, b=b.degisti, da=c.dolgu_tik, db=b.dolgu_tik}
+				end
+			else
+				derin, nx, ny, nz = girme(c, b, 0, 0, 0, 0)
+			end
 			if derin > sinir(b) then
 				x, y, z = x + nx * derin, y + ny * derin, z + nz * derin
 				if derin > en then en, ex, ey, ez = derin, nx, ny, nz end
@@ -777,6 +1192,106 @@ local function ayrilma(c, sinir, buyukler)
 	local boy = math.sqrt(x * x + y * y + z * z)
 	if boy < 0.05 * en then return en, 1, 0, 0 end
 	return en, x / boy, y / boy, z / boy
+end
+
+-- Yalnizca duran kabuklar icin bir kez bak. En az iki farkli kure iki tarafta da destek vermeli.
+-- 10 cm arama payi, en yakin temas en fazla 1 cm acik ve itis yaklasik yatay.
+function SILAH.kabuk(c)
+	local m = c.m
+	for _, b in ipairs(komsular(c, 0, 0, 0, 0.1)) do
+		if (b.hucre > c.hucre or b.hucre == c.hucre and b.id < c.id) and not b.inis
+			and (not b.u or b.u.birakildi) and tik - b.dinlen_tik >= 15 and yuklu[b.id] then
+			local pa = yetisen(noktalar(c), b.m[13], b.m[14], b.m[15], b.boy + 0.1)
+			local pb = yetisen(noktalar(b), m[13], m[14], m[15], c.boy + 0.1)
+			local pi, qi, cokp, cokq
+			local en, nx, ny, nz, t = -1, 0, 0, 0, 0
+			for i = 1, #pa do
+				local p = pa[i]
+				for j = 1, #pb do
+					local q = pb[j]
+					local x, y, z, r = p[1]-q[1], p[2]-q[2], p[3]-q[3], p[4]+q[4]
+					local u = x*x + y*y + z*z
+					if u < (r+0.1)*(r+0.1) and u > 0.000001 then
+						u = math.sqrt(u)
+						local w = (r + 0.1 - u) / u
+						en, t = math.max(en, r-u), t+w*u
+						nx, ny, nz = nx+x*w, ny+y*w, nz+z*w
+						pi, qi = pi or i, qi or j
+						cokp, cokq = cokp or pi ~= i, cokq or qi ~= j
+					end
+				end
+			end
+			local yatay = math.sqrt(nx*nx + nz*nz)
+			if cokp and cokq and en >= -0.01 and yatay > 0.85*t then
+				local x, z = nx/yatay, nz/yatay
+				for _, o in ipairs(komsular(c, x*0.125, 0, z*0.125, 0)) do
+					if sayilir(c,o) and girme(c,o,x*0.125,0,z*0.125,0,true) > 0.01 then return end
+				end
+				return x, 0, z
+			end
+		end
+	end
+end
+
+-- Sekiz yonu ayni noktadan tara. Komut yerine sonraki olcumun izdususunu say.
+function SILAH.cikis(c, sinir)
+	local k, m = c.kac, c.m
+	if not k then
+		k = {i=0, en=1e9, git=0, ox=m[13], oy=m[14], oz=m[15]}
+		c.kac = k
+	end
+	local dx, dy, dz = m[13]-k.ox, m[14]-k.oy, m[15]-k.oz
+	if not k.yol then
+		if dx*dx + dy*dy + dz*dz > 0.01 then c.kac = nil return end
+		local a = k.i * math.pi / 4
+		local x, z = math.cos(a), math.sin(a)
+		if k.i ~= c.engel then
+			for _, u in ipairs({ 0.4, 0.8, 1.3, 2, 3, 4.5, 6.5 }) do
+				if u >= k.en then break end
+				local bos = true
+				for _, b in ipairs(komsular(c, x*u, 0, z*u, 0)) do
+					if sayilir(c,b) and girme(c,b,x*u,0,z*u,0,true) > sinir*0.7 then bos = false break end
+				end
+				if bos then k.en, k.x, k.z, k.yon = u, x, z, k.i break end
+			end
+		end
+		k.i = k.i + 1
+		if k.i < 8 and k.en > 0.4 then return end
+		if not k.x then
+			c.dur, c.kac = true, nil
+			-- Yanlarda yer yok: ustunde bos yer varsa oraya kaldir, kendi agirligiyla ustune otursun
+			if (c.atla or 0) < 4 then
+				for _, u in ipairs({ 0.4, 0.8, 1.3, 2, 3, 4.5 }) do
+					local bos = true
+					for _, b in ipairs(komsular(c, 0, u, 0, 0)) do
+						if sayilir(c,b) and girme(c,b,0,u,0,0,true) > sinir*0.7 then bos = false break end
+					end
+					if bos then c.atla, c.dur = (c.atla or 0) + 1, nil return 0, 1, 0, u end
+				end
+			end
+			return
+		end
+		k.yol, k.ox, k.oy, k.oz = k.en, m[13], m[14], m[15]
+	else
+		local git = dx*k.x + dz*k.z
+		k.takil = git < k.git + 0.01 and (k.takil or 0)+1 or 0
+		k.git = git
+		if k.takil >= 2 or git < -0.1 or math.abs(dy) > 0.2 or math.abs(dx*k.z-dz*k.x) > 0.2 or git >= k.yol-0.01 then
+			c.kac, c.dur, c.engel = nil, c.engel ~= nil, k.yon
+			-- Oyunun fizigi kucuk adimlari geri itiyor (gercek kayitta 73 adimda cikamadi): varilacak yer bossa kalani bir kerede git
+			local kal = k.yol - git
+			local yuk = 0.1 * kal
+			if kal > 0.2 and kal <= 6.5 and (c.atla or 0) < 4 then
+				for _, b in ipairs(komsular(c, k.x*kal, yuk, k.z*kal, 0)) do
+					if sayilir(c,b) and girme(c,b,k.x*kal,yuk,k.z*kal,0,true) > sinir*0.7 then return end
+				end
+				c.atla, c.dur = (c.atla or 0) + 1, nil
+				return k.x, 0.1, k.z, kal
+			end
+			return
+		end
+	end
+	return k.x, 0, k.z, math.min(0.15, k.yol-k.git)
 end
 
 -- Fizige birakmadan once: hala birinin icindeyse disari dogru kaydirilacak yon
@@ -854,7 +1369,7 @@ local function inis_tik()
 				end
 				local takili = false
 				if not n.c.kirinti and (n.cikis or 0) < 120 and kare_ort < YAVAS and (n.takili or (tik + n.id) % 4 == 0) then
-					local en, nx, ny, nz = ayrilma(n.c, function() return 0.12 end, true)
+					local en, nx, ny, nz = ayrilma(n.c, function() return n.takili and 0.02 or 0.05 end, true)
 					if en then
 						local a = math.min(0.07, en)
 						n.x, n.y, n.z = n.x + nx * a, n.y + ny * a, n.z + nz * a
@@ -879,7 +1394,7 @@ local function inis_tik()
 				n.son = tik
 				server.moveVehicle(n.id, konumla(ham, ham[13] + n.x - m[13], ham[14] + hedef - m[14], ham[15] + n.z - m[15]))
 				if bitti then
-					inenler[#inenler + 1] = { id = n.id, d = n.d, x = n.x, z = n.z, yer = n.n >= 2 and hedef or nil, bak = tik + 40, son = tik + 900, deneme = n.deneme }
+					inenler[#inenler + 1] = { id = n.id, d = n.d, x = n.x, z = n.z, yer = n.n >= 2 and hedef or nil, bak = tik + 40, son = tik + 1800, deneme = n.deneme }
 				end
 			end
 		end
@@ -887,6 +1402,10 @@ local function inis_tik()
 	end
 end
 
+function SILAH.npc_var(id)                       -- bu parcada oturan NPC var mi?
+	for k in pairs(g_savedata.npc or {}) do if kisinin_araci(tonumber(k)) == id then return true end end
+	return false
+end
 local function kurtar_tik()
 	for i = #inenler, 1, -1 do
 		local n = inenler[i]
@@ -916,7 +1435,34 @@ local function kurtar_tik()
 					n.saglam, d.saglam = true, d.saglam or {}
 					if #d.saglam < 20 then d.saglam[#d.saglam + 1] = { m[13], y, m[15] } end
 				end
-				if c.kirinti and n.deneme >= 2 and yer and y < yer - 0.7 and hiz < -2 then
+				-- Kucuk parca yerde birkac saniye durduktan sonra da zeminden gecebiliyor: saglam durulan yerleri ogren
+				if not c.kirinti and not n.saglam and c.hucre <= 60 and y > 2.5 and math.abs(hiz) < 0.1 and n.durdu then
+					n.saglam, d.duran = true, d.duran or {}
+					cisim_koy(c, m)
+					if #d.duran < 30 then d.duran[#d.duran + 1] = { m[13], dip(c) + 0.1, m[15], n.id } end
+				end
+				n.durdu = math.abs(hiz) < 0.1 and n.ex and (m[13] - n.ex) ^ 2 + (m[15] - n.ez) ^ 2 < 0.01
+				n.ex, n.ez = m[13], m[15]
+				-- Kendi indigi yerin tam altina, durmadan inen parca zeminden gecmistir. Iskele kiyisinda yuzen ya da yana kayan degil
+				n.alt = n.yer and n.yer > 2.5 and y < n.yer - 1.2 and hiz < -2 and (m[13] - n.x) ^ 2 + (m[15] - n.z) ^ 2 < math.max(2, 0.1 * (n.yer - y) ^ 2) and (n.alt or 0) + 1 or 0
+				local kayip = not c.kirinti and n.deneme >= 4 and n.alt >= 2 and #icindekiler(n.id) == 0 and not SILAH.npc_var(n.id)
+				if kayip then                                              -- her denemede zeminden gecti
+					local l = {}
+					for _, q in ipairs(d.duran or {}) do
+						if q[4] ~= n.id and (q[1] - m[13]) ^ 2 + (q[3] - m[15]) ^ 2 < 1600 then l[#l + 1] = q end
+					end
+					local s = #l > 0 and l[math.random(#l)]
+					if s and n.deneme < 7 then                 -- baska bir kucuk parcanin gercekten durdugu yere
+						table.remove(inenler, i)
+						d.kurtarilan = (d.kurtarilan or 0) + 1
+						inis_ekle(n.id, c, d, s[1] + rast(-1, 1), s[2] + c.boy + 0.4, s[3] + rast(-1, 1), n.deneme + 1)
+					elseif c.hucre <= 100 and n.alt >= 3 then      -- yine olmadi: yerin altinda sonsuza dek dusmesin
+						table.remove(inenler, i)
+						d.batan_silinen = (d.batan_silinen or 0) + 1
+						cisimler[n.id] = nil
+						sil(n.id)
+					end
+				elseif c.kirinti and n.deneme >= 2 and yer and y < yer - 0.7 and hiz < -2 then
 					local s = d.saglam and #d.saglam > 0 and d.saglam[math.random(1, #d.saglam)]
 					table.remove(inenler, i)
 					if s and n.deneme < 4 then                 -- burada tutunamiyor: yerde durdugu gorulen bir kirintinin yanina
@@ -935,7 +1481,7 @@ local function kurtar_tik()
 					d.kurtarilan = (d.kurtarilan or 0) + 1
 					inis_ekle(n.id, c, d, n.x, n.yer + 0.5, n.z, n.deneme + 1)
 					table.remove(inenler, i)
-				elseif yakin and fark > 1.2 and (n.deneme < 4 and hiz < -3 and fark > 0.5 * uzak or n.deneme < 4 and y < 1.5 and fark > 0.3 * uzak or n.deneme < 4 and n.asagi and fark > 0.7 * uzak) then
+				elseif yakin and fark > 1.2 and (n.deneme < 4 and hiz < -3 and fark > 0.5 * uzak or n.deneme < 4 and y < 1.5 and fark > 0.3 * uzak and (hiz < -1 or c.kirinti or #icindekiler(n.id) == 0 and not SILAH.npc_var(n.id)) or n.deneme < 4 and n.asagi and fark > 0.7 * uzak) then
 					n.deneme = n.deneme + 1
 					local ex, ez = m[13] - yakin.x, m[15] - yakin.z
 					local kx, kz = rast(-1, 1), rast(-1, 1)
@@ -969,7 +1515,8 @@ local function durmus_tik()
 		local d = yerler[i]
 		if tik > d.yer_son then
 			table.remove(yerler, i)
-		elseif tik % 6 == 0 then
+			d.durmus = nil
+		elseif tik % (d.yer_son - tik > 840 and 6 or 30) == 0 then      -- ilk 18 saniye sik
 			d.durmus = d.durmus or {}
 			local en
 			for k, e in ipairs(d.idler) do
@@ -1002,12 +1549,26 @@ local function durmus_tik()
 	end
 end
 
+-- Uzaga savrulan parcada yokus payi buyur, karin altina dustugu anlasilmaz. Yaninda duran buyuk parcalarin en alcagi
+-- daha iyi bir yer olcusudur: ondan (yamac payiyla) da asagidaysa yerin altindadir.
+function SILAH.komsu_yer(d, id, x, z)
+	local y, uzak
+	for e, o in pairs(d.durmus or {}) do
+		local u = math.sqrt((o.x - x) ^ 2 + (o.z - z) ^ 2)
+		if e ~= id and u < 25 then
+			if o.y <= 2.5 then return end                       -- deniz kiyisi: gercekten suya dusmus olabilir
+			if not y or o.y < y then y, uzak = o.y, u end
+		end
+	end
+	return y and y - 1.2 - 0.5 * uzak
+end
+
 -- Govde ve buyuk parcalar: yere carptiktan sonra yerin altina serbestce dusmeye baslayani son saglam yerine al.
 -- Ayni yerden ikinci kez duserse orasi gercekten ucurumdur, karisma.
 local function agir_tik()
 	for i = #agirlar, 1, -1 do
 		local n = agirlar[i]
-		if (tik + n.id) % 4 == 0 then
+		if (tik + n.id) % (n.son - tik > 1320 and 4 or 12) == 0 then      -- ilk 8 saniye sik, sonra seyrek
 			local c, d = cisimler[n.id], n.d
 			local m, ok, ham = orta_konum(n.id, c)
 			if not ok or not c or tik > n.son then
@@ -1018,13 +1579,19 @@ local function agir_tik()
 				local yol = math.sqrt((m[13] - n.bas[13]) ^ 2 + (m[15] - n.bas[15]) ^ 2)
 				local hiz = n.y and (y - n.y) * 60 / (tik - n.yt) or 0
 				local serbest = n.hiz and hiz - n.hiz < -0.1 * (tik - n.yt)      -- hizlanarak dusuyor: altinda bir sey yok
-				if y >= d.zemin - 0.3 - (0.15 + d.degme.egim) * yol then n.iyi, n.n = m, 0
+				local komsu = SILAH.komsu_yer(d, n.id, m[13], m[15])
+				if komsu and y < komsu then
+					if serbest and hiz < -4 then n.n, n.komsu = n.n + 1, komsu end
+				elseif not d.yerde then                              -- ilk degdigi yer olculmemis: yalniz komsulara bakilir
+					if not serbest or hiz > -4 then n.iyi, n.n = m, 0 end
+				elseif y >= d.zemin - 0.3 - (0.15 + d.degme.egim) * yol then n.iyi, n.n = m, 0
 				elseif serbest and hiz < -4 and y < d.zemin - 1 - (0.3 + d.degme.egim) * yol then n.n = n.n + 1 end
+				if hiz > -1 and n.n < 2 then n.n, n.komsu = 0, nil end      -- arada durdu: iki ayri dususu bir sayma
 				n.y, n.yt, n.hiz = y, tik, hiz
 				if n.n >= 2 then
 					local h = n.iyi or n.bas
 					cisim_koy(c, h)
-					local ek = math.max(0, d.zemin - dip(c)) + 0.3
+					local ek = math.max(0, (n.komsu and n.komsu + 1.2 or d.zemin or -math.huge) - dip(c)) + 0.3
 					h = konumla(h, h[13], h[14] + ek, h[15])
 					cisim_koy(c, h)
 					for _, u in ipairs(ucanlar) do if u.id == n.id and not u.birakildi then u.zorla = true end end
@@ -1034,6 +1601,123 @@ local function agir_tik()
 					d.agir_kurtarilan = (d.agir_kurtarilan or 0) + 1
 					table.remove(agirlar, i)
 				end
+			end
+		end
+	end
+end
+
+-- Titreyen enkaz: mafsalli parcanin (inis takimi gibi) oynak ucu sikisinca ya da agir parca hafifin ustune binince parca
+-- yerinden gitmeden gidip gelir ve surekli carpma sesi cikarir. Oldugu yere yeniden koymak, durumunu sifirlamak, hasarini
+-- kapatmak durdurmuyor; az kaldirip birakmak ya da degdigi parcadan ayirmak durduruyor (gercek oyunda olculdu).
+-- Duran parca kare basina 1 mm bile oynamaz. 40 karede bir, ust uste 12 kare olculur: gidilen yol, alinan yoldan ne kadar cok?
+function SILAH.titreme_tik()
+	for id, s in pairs(SILAH.enkaz) do
+		local k = (tik + id) % 40
+		if k <= 12 and s.vox ~= 0 and yuklu[id] and tik - s.dogum >= 600 then
+			if not s.vox then
+				local b, var = server.getVehicleComponents(id)
+				if var and b then s.vox = (b.voxels or 0) >= 40 and b.voxels or 0 end          -- kucuk kirintiyla ugrasma
+			end
+			local m, ok = server.getVehiclePos(id)
+			if (s.vox or 0) == 0 then s.t_k = nil
+			elseif ok and k == 0 then
+				s.t_ilk, s.t_son, s.t_yol, s.t_k = m, m, 0, 0
+			elseif ok and s.t_k == k - 1 then
+				local o = s.t_son
+				s.t_yol = s.t_yol + math.sqrt((m[13] - o[13]) ^ 2 + (m[14] - o[14]) ^ 2 + (m[15] - o[15]) ^ 2)
+				s.t_son, s.t_k = m, k
+				if k == 12 then
+					o = s.t_ilk
+					local net = math.sqrt((m[13] - o[13]) ^ 2 + (m[14] - o[14]) ^ 2 + (m[15] - o[15]) ^ 2)
+					local titrer = s.t_yol - net > 0.012 and s.t_yol > 1.5 * net
+					if titrer then s.tit, s.tit_son = math.min(6, s.tit + 1), tik else s.tit = math.max(0, s.tit - 1) end
+					if s.kal > 0 and tik - (s.tit_son or 0) > 3600 then s.kal = 0 end
+					if titrer and s.tit >= 5 and s.kal < 6 and tik >= (SILAH.kal_ara or 0) and SILAH.sira_bende(id, s, m) and #icindekiler(id) == 0 then
+						s.tit = 0
+						SILAH.kaldir(id, s, m)
+					end
+				end
+			end
+		end
+	end
+end
+-- Ikisi birden titriyorsa kucugu oynat: birlikte kaldirilirlarsa yine ust uste duserler
+function SILAH.sira_bende(id, s, m)
+	for e, o in pairs(SILAH.enkaz) do
+		if e ~= id and o.tit >= 3 and o.kal < 6 and o.t_son and yuklu[e] and tik - (o.tit_son or 0) < 200 and (o.vox or 0) > 0 and (o.vox < s.vox or o.vox == s.vox and e < id)
+			and (o.t_son[13] - m[13]) ^ 2 + (o.t_son[14] - m[14]) ^ 2 + (o.t_son[15] - m[15]) ^ 2 < 225 then return false end
+	end
+	return true
+end
+-- Parcayi once biraz yukari al; yetmedikce komsulardan uzaga, bos olan yone
+function SILAH.kaldir(id, s, m)
+	local c = cisimler[id]
+	if c and (c.inis or c.u and not c.u.birakildi) then return end
+	s.kal, SILAH.kal_ara = s.kal + 1, tik + 90
+	local yan, kx, kz = 0.8 * (s.kal - 1), 0, 0
+	for e, o in pairs(SILAH.enkaz) do                                     -- komsulardan uzaklasma yonu
+		if e ~= id and (o.vox or 0) > 0 and o.t_son then
+			local x, z = m[13] - o.t_son[13], m[15] - o.t_son[15]
+			local u = math.sqrt(x * x + z * z)
+			if u > 0.1 and u < 20 then kx, kz = kx + x / (u * u), kz + z / (u * u) end
+		end
+	end
+	local boy = math.sqrt(kx * kx + kz * kz)
+	if boy > 0.0001 then kx, kz = kx / boy, kz / boy else kx, kz = 1, 0 end
+	local dx, dy, dz = kx * yan, 0.3 + 0.4 * yan, kz * yan
+	if c and c.kure and c.m then
+		local simdi, ok = orta_konum(id, c)
+		if ok then cisim_koy(c, simdi) end
+		local en = math.huge
+		if yan > 0 then
+			for g = 0, 2 do
+				local y = math.min(4, yan * (1 + 0.5 * g))
+				for k = 0, 11 do
+					local ex, ez = math.cos(k * 0.5236) * y, math.sin(k * 0.5236) * y
+					local derin = 0
+					for _, b in ipairs(komsular(c, ex, 0.3 + 0.4 * y, ez, 0.15)) do derin = math.max(derin, (girme(c, b, ex, 0.3 + 0.4 * y, ez, 0.15, true))) end
+					derin = derin + 0.02 * (1 - (ex * kx + ez * kz) / y)            -- esitse komsulardan uzak olan
+					if derin < en then en, dx, dy, dz = derin, ex, 0.3 + 0.4 * y, ez end
+				end
+				if en < 0.05 then break end
+			end
+		end
+		cisim_koy(c, konumla(c.m, c.m[13] + dx, c.m[14] + dy, c.m[15] + dz))
+		c.gec = nil
+	end
+	local a = araclar[id]
+	if a then a.korumali, a.olay, a.hasar, a.iz = math.max(a.korumali or 0, tik + 90), nil, {}, {} end
+	s.t_k = nil
+	server.setVehiclePos(id, konumla(m, m[13] + dx, m[14] + dy, m[15] + dz))
+end
+
+-- Gec nobet: ayirma isi 20 saniye surer, ama yamactaki enkaz daha sonra da agir agir kayip baska parcanin icine giriyor.
+-- Uc dakika boyunca yarim saniyede bir, yalniz yeri degisen parcalara bakilir; ic ice olanin ayrilma suresi bastan baslar.
+function SILAH.gec_tik()
+	if tik % 30 ~= 17 or tik > (SILAH.gec_son or 0) or #ucanlar > 0 or kare_ort > YAVAS then return end
+	local l = {}
+	for id, c in pairs(cisimler) do
+		if not c.kirinti then c.son = math.max(c.son, SILAH.gec_son + 1500) end      -- komsular da listede kalsin
+		if not c.kirinti and c.kure and c.m and yuklu[id] and tik - c.dogum >= TEMASSIZ * 240 and (c.itme or 0) == 0 then
+			local m, ok = orta_konum(id, c)
+			if ok then
+				cisim_koy(c, m)
+				local o = c.gec
+				if not o or (m[13] - o[1]) ^ 2 + (m[14] - o[2]) ^ 2 + (m[15] - o[3]) ^ 2 > 0.0064 or math.abs(m[2] - o[4]) + math.abs(m[6] - o[5]) + math.abs(m[10] - o[6]) > 0.03 then
+					c.gec = { m[13], m[14], m[15], m[2], m[6], m[10] }
+					l[#l + 1] = c
+				end
+			end
+		end
+	end
+	for _, c in ipairs(l) do
+		for _, b in ipairs(komsular(c, 0, 0, 0, 0)) do
+			local k = b.hucre < c.hucre and b or c
+			if not b.kirinti and tik - k.dogum >= TEMASSIZ * 240 and (k.gec_kez or 0) < 4 and girme(c, b, 0, 0, 0, 0, true) > 0.12 then
+				k.gec_kez = (k.gec_kez or 0) + 1
+				SILAH.tazele(k)
+				k.icte, k.izin, k.ilk = {}, {}, {}
+				nobet_son = math.max(nobet_son, tik + TEMASSIZ * 290)
 			end
 		end
 	end
@@ -1090,26 +1774,51 @@ local function ucus_tik()
 	end
 	for id, c in pairs(cisimler) do
 		if tik > c.son then
+			if not c.kirinti then SILAH.eski[id] = c end         -- enkaz yeniden kirilirsa yeri yine hesaba katilsin
 			cisimler[id] = nil
-		elseif not (c.u and not c.u.birakildi) and not c.inis and not c.kirinti and tik - c.bak >= (tik - c.dogum < TEMASSIZ * 60 and 3 or 5) then      -- duran parca: arada bir bak
+		elseif not (c.u and not c.u.birakildi) and not c.inis and not c.kirinti and tik - (c.kont or 0) >= (tik - c.dogum < TEMASSIZ * 60 and 3 or 5) then      -- duran parca: arada bir bak
+			c.kont = tik                                     -- c.bak'i baska isler de yeniliyor: ona bakinca buyuk parcalara sira gelmiyordu
 			local m, ok, ham = orta_konum(id, c)
 			if ok then cisim_koy(c, m) else cisimler[id] = nil end
 			-- Ilk saniyelerde durmus parcalar da ic ice kalmasin: kucuk olan yavasca disari alinir
 			local yas = tik - c.dogum
-			if ok and c.orta and yas < TEMASSIZ * (kare_ort < YAVAS and 120 or 60) and yas > 20 and yuklu[id] then
-				local sinir = yas < TEMASSIZ * 60 and 0.12 or 0.25      -- sure dolunca yalniz gercekten ic ice kalanlar
-				local en, nx, ny, nz = ayrilma(c, function() return sinir end, true)
-				if en and c.d then                              -- inmis ince parca: kaldir, disari cikar, yeniden indir
-					if (c.yine or 0) < 2 then
-						c.yine = (c.yine or 0) + 1
-						for i = #inenler, 1, -1 do if inenler[i].id == id then table.remove(inenler, i) end end
-						inis_ekle(id, c, c.d, m[13], m[14] + 0.1, m[15])
-					end
-				elseif en then
-					local a = math.min(0.15, en)
-					server.moveVehicle(id, konumla(ham, ham[13] + nx * a, ham[14] + ny * a, ham[15] + nz * a))
-					cisim_koy(c, konumla(m, m[13] + nx * a, m[14] + ny * a, m[15] + nz * a))
+			local etkin = (c.itme or 0) > 0
+			if ok and c.orta and yas < TEMASSIZ * (etkin and 280 or 240) and yas > 20 and yuklu[id]
+				and not (c.d and ((c.yine or 0) >= 6 or tik < (c.yine_tik or 0))) then
+				-- Itmeye basladiysa tam cikana kadar surdur. Gercek oyun kaydinda 5 cm: ic ice olanlarin cogu ustunde, yalniz yan yana duranlar altinda
+				local sinir = c.d and 0.06 or etkin and 0.01 or (c.tekrar or 0) > 5 and 0.15 or 0.05
+				if c.dur then                                     -- cikis bulunamadi: cevresi kipirdamis olabilir, arada bir yeniden dene
+					c.dur_tik = c.dur_tik or tik
+					if tik - c.dur_tik >= 120 then c.dur, c.dur_tik, c.engel = nil, nil, nil end
 				end
+				local en, nx, ny, nz = ayrilma(c, function() return sinir end, true)
+				local a
+				if not en then
+					c.itme, c.kac, c.engel, c.dur = 0, nil, nil, nil
+					if not c.d and not c.tarandi and c.hucre >= 150 and yas >= 150 and tik - c.dinlen_tik >= 15
+						and kare_ort < YAVAS and SILAH.tarama ~= tik then
+						c.tarandi, SILAH.tarama = true, tik
+						nx, ny, nz = SILAH.kabuk(c)
+						if nx then a = 0.125 end
+					end
+				elseif c.d then
+					c.itme, c.kac = (c.itme or 0) + 1, nil
+					c.yine, c.yine_tik = (c.yine or 0) + 1, tik + 90
+					local eski
+					for i = #inenler, 1, -1 do if inenler[i].id == id then eski = inenler[i].deneme table.remove(inenler, i) end end
+					inis_ekle(id, c, c.d, m[13], m[14] + 0.16, m[15], eski)      -- ilk uc kare 15 cm iniyor: zeminin altina istenmesin
+				elseif not c.dur then
+					if not etkin then c.tekrar = (c.tekrar or 0) + 1 end      -- yaslanan parca her seferinde geri donuyorsa bosuna titretme
+					c.itme = (c.itme or 0) + 1
+					if c.itme > 8 then nx, ny, nz, a = SILAH.cikis(c, sinir)
+					else a = math.min(0.15, en) end
+				end
+				if a then
+					server.moveVehicle(id, konumla(ham, ham[13]+nx*a, ham[14]+ny*a, ham[15]+nz*a))
+					cisim_koy(c, konumla(m, m[13]+nx*a, m[14]+ny*a, m[15]+nz*a))
+				end
+			else
+				c.itme, c.kac, c.engel, c.dur = 0, nil, nil, nil
 			end
 		end
 	end
@@ -1348,6 +2057,7 @@ local function kirinti_tik()
 				firlat(e, h.bas, h.v, math.max(g.d.taban + 0.15, (g.d.zemin or -math.huge) + KIRINTI_YER), g.d)
 				kirinti_liste[#kirinti_liste + 1] = e
 				g.d.kok.parcalar[#g.d.kok.parcalar + 1] = e
+				SILAH.enkaz_ekle(e)
 			end
 			g.d.kirinti = #g.idler
 			while #kirinti_liste > EN_COK_KIRINTI do sil(table.remove(kirinti_liste, 1)) end
@@ -1524,7 +2234,7 @@ end
 local function akim_durumu(a)
 	if not a or not a.akuler or #a.akuler == 0 then return "" end
 	if a.akim and tik - a.akim < 300 then return "1" end
-	if tik - a.akim_bas > 600 and a.dolu > 0 and a.dolu < 0.9999 then return "0" end
+	if tik - (a.akim or a.akim_bas) > 600 and a.dolu > 0 and a.dolu < 0.9999 then return "0" end
 	return ""
 end
 
@@ -1648,6 +2358,7 @@ local function kol_yazdir(id, a)
 			a.oturanlar[#a.oturanlar + 1] = { kim = k.seated_id, pos = k.pos }
 		end
 	end
+	SILAH.npc_oturanlar(id, a.oturanlar, gecen)
 	a.yeniden = tik
 	server.setVehiclePos(id, m)
 	return id
@@ -1700,7 +2411,7 @@ local function vur(id, siddet, yon, vuruslar, ilk, isabet)
 				if y.zor > 7 then y.zor, y.sus = 5, tik + 1800 end      -- hic kopmuyorsa bir sure ugrasma
 				a.kok.mermi_son = tik + 30
 			end
-			if (#vuruslar > 0 or not ilk) and not isabet and not a.kok.ek then yaz(string.format("Crash %.1f m/s: the hull held", siddet)) end
+			if g_savedata.mesaj and (#vuruslar > 0 or not ilk) and not isabet and not a.kok.ek then yaz(string.format("Crash %.1f m/s: the hull held", siddet)) end
 		end
 	end
 	olmadi = function(n)
@@ -2110,7 +2821,8 @@ local function arac_tik(id, a)
 		local h = hasar_topla(a, CARPMA_PAYI)
 		if sur then return end                    -- yerde suruklenirken surtunen bloklar yeni bir carpma degildir
 		-- Kendi cikardigimiz yangin blogu yavas yavas yakar; bunu mermi hasari sanma
-		local kat = yanginlar[id] and #yanginlar[id] > 0 and 3 or 1
+		-- Yangini biz sondurunce kor bir sure daha yakar: hosgoru o an bitmesin, yatan enkaz kendi kendine kiriliyordu
+		local kat = (yanginlar[id] and #yanginlar[id] > 0 or a.sonen and tik >= a.sonen and tik < a.sonen + 900) and 3 or 1
 		local ani = ani_hasar(a)
 		local hizi = 0
 		for k = 1, 3 do hizi = hizi + ((iz[1][k] - iz[4][k]) * 20) ^ 2 end
@@ -2125,6 +2837,7 @@ local function arac_tik(id, a)
 		if #a.hasar >= SILAH.PATLAMA_BLOK and fark <= math.max(1, hizi * 0.06) then
 			orta, guclu = patlama_bul(a, SILAH.PATLAMA_BLOK * (yangin_kat > 1 and 1.5 or 1) / math.min(1, silah))      -- yangin noktalari tek tek yakar, patlama gibi topluca degil
 		end
+		if SILAH.yaslaniyor(id) then return end
 		if h[1] and (h[1].miktar >= SILAH.HASAR_ESIGI * kat / math.min(1, silah) or patlama or orta) then
 			local toplam = 0
 			for _, q in ipairs(h) do toplam = toplam + q.miktar end
@@ -2174,8 +2887,11 @@ local function arac_tik(id, a)
 end
 
 -------------------------------------------------------------------- DEGISIM
+-- Cok sert carpmada (hiz kaybi + parcalanma 20 m/s ve ustu) elektrik kesilir: motorlu mafsallar enkazi dondurup durmasin, bosa donsun.
+-- Silah isabeti sayilmaz. Oyuncu akuyu yeniden doldurabilir
+function SILAH.guc_kesilir(d) return not (d.zaman and d.zaman.isabet) and SILAH.npc_siddet(d) >= 20 end
 local function icerik_aktar(d, bilgi)
-	local c = bilgi and bilgi.components or {}
+	local c, kes = bilgi and bilgi.components or {}, SILAH.guc_kesilir(d)
 	for _, e in ipairs(d.idler) do
 		for _, t in pairs(c.tanks or {}) do
 			local yeni, var = server.getVehicleTank(e, t.pos.x, t.pos.y, t.pos.z)
@@ -2190,7 +2906,7 @@ local function icerik_aktar(d, bilgi)
 		end
 		for _, b in pairs(c.batteries or {}) do
 			local _, var = server.getVehicleBattery(e, b.pos.x, b.pos.y, b.pos.z)
-			if var and b.charge then server.setVehicleBattery(e, b.pos.x, b.pos.y, b.pos.z, b.charge) end
+			if var and (kes or b.charge) then server.setVehicleBattery(e, b.pos.x, b.pos.y, b.pos.z, kes and 0 or b.charge) end
 		end
 		for _, h in pairs(c.hoppers or {}) do
 			local yeni, var = server.getVehicleHopper(e, h.pos.x, h.pos.y, h.pos.z)
@@ -2301,6 +3017,7 @@ local function oturanlari_aktar(d, bilgi)
 			end
 		end
 	end
+	SILAH.npc_aktar(d, koltuklar, eskide, gecen)
 	for _, k in pairs(koltuklar) do
 		local kim = k.seated_id
 		ham[#ham + 1] = tostring(kim)
@@ -2308,7 +3025,8 @@ local function oturanlari_aktar(d, bilgi)
 		if kim and kim > 0 and not gecen[kim] and eskide(kisinin_araci(kim)) then gecir(kim, k.pos) end
 	end
 	for _, o in ipairs(araclar[d.eski] and araclar[d.eski].oturanlar or {}) do
-		if not gecen[o.kim] then gecir(o.kim, o.pos) end
+		local v = kisinin_araci(o.kim)
+		if not gecen[o.kim] and (not v or eskide(v)) then gecir(o.kim, o.pos) end
 	end
 	local kalan = {}
 	for j = 0, #d.es do for _, k in ipairs(icindekiler(d.es[j] or d.eski)) do kalan[#kalan + 1] = k end end
@@ -2322,7 +3040,8 @@ local function oturanlari_aktar(d, bilgi)
 	-- Kimin nerede oturdugu ogrenilemediyse koltuk listesindeki numaralari dene
 	if #d.oturan == 0 then
 		for _, k in pairs(koltuklar) do
-			for _, e in ipairs(k.seated_id and k.seated_id > 0 and d.idler or {}) do
+			local v = k.seated_id and k.seated_id > 0 and kisinin_araci(k.seated_id)
+			for _, e in ipairs(k.seated_id and k.seated_id > 0 and not SILAH.npc(k.seated_id) and (not v or eskide(v)) and d.idler or {}) do
 				local _, var = server.getVehicleSeat(e, k.pos.x, k.pos.y, k.pos.z)
 				if var then
 					server.setSeated(k.seated_id, e, k.pos.x, k.pos.y, k.pos.z)
@@ -2490,9 +3209,10 @@ end
 
 local function yangin_tik()
 	if tik % 60 ~= 0 then return end
-	for _, l in pairs(yanginlar) do
+	for id, l in pairs(yanginlar) do
 		for i = #l, 1, -1 do
 			if tik > l[i].son then
+				if araclar[id] then araclar[id].sonen = tik end
 				server.despawnObject(l[i].nesne, true)
 				table.remove(l, i)
 			end
@@ -2634,7 +3354,7 @@ local function degisim_tik(d)
 			for j, e in ipairs(d.es) do sakla(e, es_kok[j], d.eski) end
 		else
 			-- Eski arac bir tik bile yeni parcalarla ic ice kalmasin
-			if #d.oturan == 0 then
+			if #d.oturan == 0 and not d.npc then
 				local x, y, z = matrix.position((server.getVehiclePos(d.eski)))
 				server.moveVehicle(d.eski, konumla((server.getVehiclePos(d.eski)), x, y + 300, z))
 			end
@@ -2663,13 +3383,14 @@ local function degisim_tik(d)
 		end
 		izle(g, d.ad, d.etiket, d.kok)
 		d.kok.govde = g
+		SILAH.enkaz_ekle(g)
 		local hasar_n = hasar_aktar(d)
 		for k, h in pairs(d.toplam) do
 			if not d.eslesti or kutuda(d.parcalar[1], h.x, h.y, h.z) then araclar[g].toplam[k] = h end
 		end
 		local yangin_n = yangin_aktar(d) + tutustur(d)
 		d.bekleyen, d.titreyen, d.en_cok = #d.idler, 0, 0
-		d.yer_son = tik + 1080
+		d.yer_son = tik + 1920
 		yerler[#yerler + 1] = d
 		if d.yakit_yazi ~= "" then iste("/rapor?yakit=" .. d.yakit_yazi, function() end, function() end) end
 		if d.eslesti then
@@ -2692,6 +3413,7 @@ local function degisim_tik(d)
 				end
 			end
 		end
+		if d.eslesti then SILAH.hatirla(d) end
 		for i, e in ipairs(d.idler) do
 			-- Ana govdenin yerini haritada asil aracin simgesi gosterir
 			server.setVehicleShowOnMap(e, i > 1 or not d.kok.oyuncu)
@@ -2707,16 +3429,17 @@ local function degisim_tik(d)
 				if araclar[e] then araclar[e].korumali = tik + 40 end
 			end
 			local c = cisimler[e]
-			if c and d.yerde and (i == 1 or c.hucre > 60) then agirlar[#agirlar + 1] = { id = e, d = d, bas = c.m, son = tik + 480, n = 0 } end
+			if c and d.eslesti and (i == 1 or c.hucre > 60) then agirlar[#agirlar + 1] = { id = e, d = d, bas = c.m, son = tik + 1800, n = 0 } end
 			if i > 1 then
 				parcalar[#parcalar + 1] = e
 				d.kok.parcalar[#d.kok.parcalar + 1] = e
+				SILAH.enkaz_ekle(e)
 			end
 			izlenen[#izlenen + 1] = { id = e, v = d.parcalar[d.eslesti and i or 1].v, bas = tik + 450, son = tik + 570, yol = 0, grup = d }
 		end
 		while #parcalar > EN_COK_PARCA do sil(table.remove(parcalar, 1)) end
-		yaz(string.format("%s: %s blocks broke off, %d pieces, %s cables cut (%.2f s)",
-			z.isabet and "Hit" or string.format("Crash %.1f m/s", d.siddet), d.kopan, #d.idler - 1, d.kablo, (tik - 1 - z.ilk) / 60))
+		if g_savedata.mesaj then yaz(string.format("%s: %s blocks broke off, %d pieces, %s cables cut (%.2f s)",
+			z.isabet and "Hit" or string.format("Crash %.1f m/s", d.siddet), d.kopan, #d.idler - 1, d.kablo, (tik - 1 - z.ilk) / 60)) end
 		d.rapor = string.format("/rapor?algilama=%d&yanit=%d&yukleme=%d&gercek_ms=%d&en_uzun_kare=%d&hasar_noktasi=%d&yer_hatasi=%.3f&arac=%d&parca=%d&eslesti=%s&hasar_aktarilan=%d&yanan_yuzey=%d&yangin=%d&oturan=%d&koltuk=%s",
 			z.istek - z.ilk, d.basla - z.istek, d.yuklendi - d.basla, server.getTimeMillisec() - d.saat, d.en_uzun or 0, z.nokta,
 			simdi and mesafe(simdi, d.beklenen) or -1, #d.idler, #d.parcalar, d.karisik and "karisik" or tostring(d.eslesti), hasar_n, d.yangin, yangin_n, #d.oturan, (d.koltuk:gsub("_?4294967295", "")))
@@ -2901,6 +3624,115 @@ local function bag_tik()
 	end
 end
 
+-- Koltugundan kopan kisi, enkazin hiziyla ve carpmadan onceki gidis yonunde ucar; hiz arttikca daha uzaga. Oyunda kisiye hiz
+-- veren komut yok: yorunge boyunca her kare tasinir, yere degince seker, sonra oyunun fizigine birakilir.
+SILAH.npc_ucus = {}
+-- Icindekiler icin carpmanin gercek siddeti: oyunun o andaki hiz kaybi + parcalanan aracin kalan hizi. Ucak burun ustu cakilinca
+-- ilk anda yalniz 14 m/s kaybediyor ama 90 m/s ile dagiliyor. Kanat ucu kopan arac ise neredeyse hic etkilenmez.
+function SILAH.npc_siddet(d)
+	local ana, toplam = 0, 0
+	for i, p in ipairs(d.parcalar) do
+		toplam = toplam + p.hucre
+		if i == 1 then ana = p.hucre end
+	end
+	local h = d.hiz or { 0, 0, 0 }
+	local kalan = math.min(120, math.sqrt(h[1] ^ 2 + h[2] ^ 2 + h[3] ^ 2))
+	return (d.siddet or 0) + 0.6 * kalan * (toplam > 0 and 1 - ana / toplam or 0)
+end
+function SILAH.npc_hiz(d, e)
+	local V, g = math.min(45, d.siddet or 0), g_savedata.savur
+	local n, k = d.engel or { 0, 0, 0 }, d.kalan or { 0, 0, 0 }
+	local ileri = V * (0.3 + 0.6 * math.random()) * math.min(1, V / 30)
+	local pay, yan = 0.8 + 0.5 * math.random(), 0.3 + V * 0.06
+	local v = { arac = e or d.idler[1] }
+	local kb = math.sqrt(k[1] ^ 2 + k[3] ^ 2)
+	if kb > 3 and n[1] * k[1] + n[3] * k[3] < 0 then n = { k[1] / kb, 0, k[3] / kb } end      -- arac hala gidiyorsa kimse geriye ucmaz
+	for _, i in ipairs({ 1, 3 }) do v[i] = (k[i] * pay + n[i] * ileri + (math.random() * 2 - 1) * yan) * g end
+	v[2] = (1 + V * 0.12 * (0.4 + 1.2 * math.random())) * g
+	local boy = math.sqrt(v[1] ^ 2 + v[3] ^ 2)
+	-- Herkes ayri hizla ve ayri yone: yoksa hizli kazada hepsi ust sinirda ucup ayni yere yigiliyordu
+	if boy > 0 then
+		local kat = math.min(42, boy * 1.2) / boy * (0.3 + 0.7 * math.random())
+		local aci = (math.random() - math.random()) * 0.5                       -- cogu 10 derece, en cok 28 derece sapar
+		local ca, sa = math.cos(aci) * kat, math.sin(aci) * kat
+		v[1], v[3] = v[1] * ca - v[3] * sa, v[1] * sa + v[3] * ca
+	end
+	return v
+end
+function SILAH.npc_firlat(kim, v)
+	if g_savedata.savur <= 0 or #SILAH.npc_ucus >= 120 then return end
+	SILAH.npc_ucus[#SILAH.npc_ucus + 1] = { kim = kim, v = v, bas = tik + 3, omur = 0, sek = 0 }
+end
+-- Yer, kisinin koptugu parcanin su anki en alcak noktasi sayilir: parca yamac boyunca kaysa da dogru kalir
+function SILAH.npc_yer(arac, y)
+	local b = SILAH.npc_dip
+	if not b or b.tik ~= tik then b = { tik = tik } SILAH.npc_dip = b end
+	if b[arac] == nil then
+		local c = cisimler[arac]
+		b[arac] = c and c.m and dip(c) or false
+	end
+	return b[arac] or y
+end
+function SILAH.npc_ucur(u, dt)                                              -- true: ucus bitti
+	local m, ok = server.getObjectPos(u.kim)
+	if not ok then return true end
+	local v = u.v
+	if not u.m then
+		if tik > u.bas + 30 then return true end
+		if kisinin_araci(u.kim) then return false end                          -- koltuktan kalkmasini bekle
+		u.m, u.yer = m, m[14] - 3
+	else
+		local dx, dy, dz = m[13] - u.m[13], m[14] - u.m[14], m[15] - u.m[15]
+		if dx * dx + dz * dz > 16 then u.m = nil return true end                -- biri tasiyor ya da isinladi: tumden birak
+		if dy * dy > 16 then return true end
+		local yer = dy > 0.1 and u.omur > 0.1                                  -- yer yukari itti
+		if yer or u.omur > 0.35 and dx * dx + dy * dy + dz * dz > 0.0625 then
+			u.sek = u.sek + 1
+			if u.sek > 3 then return true end
+			u.m = konumla(u.m, m[13], math.max(m[14], u.m[14]) + (yer and 0.3 or 0), m[15])
+			v[1], v[2], v[3] = v[1] * 0.55, math.max(1.5, math.abs(v[2]) * 0.35), v[3] * 0.55
+		end
+	end
+	v[2] = v[2] - 9.81 * dt
+	u.omur = u.omur + dt
+	local y = u.m[14] + v[2] * dt
+	local yer = SILAH.npc_yer(v.arac, u.yer) + 0.5
+	if v[2] < 0 and y <= yer then                                           -- yere geldi: seker, yavaslar
+		u.sek = u.sek + 1
+		if u.sek > 3 or v[1] ^ 2 + v[3] ^ 2 < 4 then return true end
+		y = math.max(y, math.min(yer, u.m[14]))
+		v[1], v[2], v[3] = v[1] * 0.55, math.max(1.2, -v[2] * 0.35), v[3] * 0.55
+	end
+	u.m = konumla(u.m, u.m[13] + v[1] * dt, y, u.m[15] + v[3] * dt)
+	server.setObjectPos(u.kim, u.m)
+	return u.omur > 5
+end
+function SILAH.npc_ucus_tik()
+	local adim = seviye >= 3 and 2 or 1                                       -- oyun zorlaniyorsa iki karede bir
+	local dt = math.max(1 / 60, math.min(1 / 30, kare_ort / 1000)) * adim
+	for i = #SILAH.npc_ucus, 1, -1 do
+		local u = SILAH.npc_ucus[i]
+		local bak = u.m and (u.birak and (tik + i) % 20 == 0 or not u.birak and tik % adim == 0)
+		if not SILAH.npc(u.kim) or bak and kisinin_araci(u.kim) then
+			table.remove(SILAH.npc_ucus, i)
+		elseif u.birak then                                                   -- topraga giren var mi: 10 saniye bak, enkazin yanina al
+			if tik > u.birak + 600 or u.kurtar and u.kurtar >= 3 then
+				table.remove(SILAH.npc_ucus, i)
+			elseif (tik + i) % 20 == 0 then
+				local m, ok = server.getObjectPos(u.kim)
+				local g, var = server.getVehiclePos(u.v.arac)
+				if ok and var and m[14] < math.min(u.m[14], SILAH.npc_yer(u.v.arac, g[14])) - 8 then
+					u.kurtar = (u.kurtar or 0) + 1
+					u.m = konumla(m, g[13], g[14] + 3, g[15])
+					server.setObjectPos(u.kim, u.m)
+				end
+			end
+		elseif tik >= u.bas and (tik % adim == 0) and SILAH.npc_ucur(u, dt) then
+			if u.m then u.birak = tik else table.remove(SILAH.npc_ucus, i) end
+		end
+	end
+end
+
 -- Kopmadan sonra dunyanin altina ya da cok uzaga firlayan kisiyi enkazin yanina al
 local function koru_tik()
 	if tik % 10 ~= 0 then return end
@@ -2961,6 +3793,10 @@ function onTick(oyun_tik)
 	ucus_tik()
 	inis_tik()
 	titreme_tik()
+	SILAH.yaslanma_tik()
+	SILAH.gec_tik()
+	SILAH.takla_tik()
+	SILAH.titreme_tik()
 	hasar_tik()
 	yangin_tik()
 	dugme_tik()
@@ -2969,6 +3805,7 @@ function onTick(oyun_tik)
 	bag_tik()
 	koru_tik()
 	grup_tik()
+	SILAH.npc_tik()
 	yolcu_tik()
 	bosalma_tik()
 	sakli_tik()
@@ -3035,8 +3872,10 @@ end
 
 function onVehicleDespawn(id)
 	araclar[id], yuklu[id], taninacak[id] = nil, nil, nil
+	SILAH.enkaz_sil(id)
 	g_savedata.idler[tostring(id)] = nil
 	yangin_sil(id)
+	SILAH.npc_temizle(id)
 	local kok = g_savedata.sakli[tostring(id)]
 	if kok then
 		g_savedata.sakli[tostring(id)] = nil
@@ -3083,6 +3922,11 @@ local function alt_govde_hasari(a, anahtar, h)
 end
 
 function onVehicleDamaged(id, miktar, x, y, z, govde)
+	local s = SILAH.enkaz[id]
+	if s then
+		if SILAH.kapali[id] then return end
+		if miktar > 0 then SILAH.degdi(id, s) end
+	end
 	local a = araclar[id]
 	if not a or tik <= a.sagir then return end          -- kendi aktardigimiz hasari sayma
 	x, y, z = math.floor(x), math.floor(y), math.floor(z)
@@ -3099,6 +3943,7 @@ function onVehicleDamaged(id, miktar, x, y, z, govde)
 	local kaynak = a
 	a = a.bagli and araclar[a.bagli] or a               -- askidaki parcaya gelen darbe ana govdeyi de kirar
 	if miktar <= 0 or a.mesgul or tik < a.korumali then return end
+	SILAH.npc_vuruldu(id, x, y, z, miktar)
 	govde = govde or 0
 	local v = { tik = tik, x = x, y = y, z = z, miktar = miktar, nokta = h }
 	local kapali = g_savedata.silah <= 0                 -- silahlar kapaliyken yalniz carpma icin tutulur
@@ -3122,9 +3967,24 @@ function onCreate()
 		if g_savedata.ayar ~= 9 or g_savedata[ad] == nil then g_savedata[ad] = deger end
 	end
 	g_savedata.ayar = 9
+	if g_savedata.mesaj == nil then g_savedata.mesaj = true end
 	g_savedata.sakli = g_savedata.sakli or {}
 	for _, kok in pairs(g_savedata.sakli) do             -- sayac dunya acilinca bastan baslar: eski zamanlari bekleme
-		kok.bas, kok.altlar, kok.yaralar, kok.mermi_son = 0, nil, nil, nil
+		kok.bas, kok.altlar, kok.yaralar, kok.mermi_son, kok.npc_son = 0, nil, nil, nil, nil
+		if kok.govde then SILAH.enkaz_ekle(kok.govde) end
+		for _, e in ipairs(kok.parcalar or {}) do SILAH.enkaz_ekle(e) end
+	end
+	g_savedata.npc = g_savedata.npc or {}
+	for _, n in pairs(g_savedata.npc) do
+		n.tekrar = n.bekler and n.a or n.tekrar
+		n.bekler, n.yeni, n.uc = nil, n.tekrar and n.yeni, nil
+	end
+	g_savedata.kapali = g_savedata.kapali or {}
+	for k in pairs(g_savedata.kapali) do                 -- hasara kapali kalmis enkaz: bir saniye sonra ac
+		local id = tonumber(k)
+		SILAH.enkaz_ekle(id)
+		SILAH.enkaz[id].ac = 60
+		SILAH.kapali[id] = SILAH.enkaz[id]
 	end
 end
 
@@ -3250,10 +4110,91 @@ end
 local ESKI_ADLAR = { durum = "status", dogur = "spawn", dusur = "drop", vur = "explode", esik = "threshold", guc = "power",
 	savur = "scatter", kirinti = "debris", yangin = "fire", silah = "weapons", weapon = "weapons", otomatik = "auto", temizle = "clear" }
 
+SILAH.KOMUTLAR = {
+	{ "status", "status - version, helper program, settings" },
+	{ "npc", "npc full | half | <number> | clear - NPCs in the seats" },
+	{ "message", "message show | hide - texts after a crash" },
+	{ "explode", "explode <force> - break the nearest vehicle (try 30)" },
+	{ "threshold", "threshold <m/s> - speed needed to break" },
+	{ "power", "power <0.2-4> - how many blocks break off" },
+	{ "weapons", "weapons <0-5> - weapon damage" },
+	{ "scatter", "scatter <0-3> - how far pieces fly" },
+	{ "debris", "debris <0-5> - amount of small debris" },
+	{ "fire", "fire <0-3> - fire chance after a crash" },
+	{ "auto", "auto on | off - workbench vehicles break" },
+	{ "spawn", "spawn <vehicle> - spawn a saved vehicle" },
+	{ "drop", "drop <vehicle> <meters> - drop it from a height" },
+	{ "clear", "clear - remove wrecks, vehicles and NPCs" },
+	{ "pair", "pair <code> - connect the helper program by code" },
+	{ "help", "help - this list" },
+}
+-- Taninan komut yanlis yazildiysa yalniz onun satiri, yoksa butun liste: her komut ayri satirda
+function SILAH.yardim(kisi, alt)
+	for _, k in ipairs(SILAH.KOMUTLAR) do
+		if k[1] == alt and alt ~= "help" then return yaz("Usage: ?shw " .. k[2], kisi) end
+	end
+	if alt ~= "" and alt ~= "help" then return yaz("Unknown command: " .. alt:sub(1, 20) .. ". Type ?shw help for the list", kisi) end
+	yaz("Commands:", kisi)
+	for _, k in ipairs(SILAH.KOMUTLAR) do yaz("?shw " .. k[2], kisi) end
+end
+
 local function ayarlar()
 	local g = g_savedata
-	return string.format("threshold %s | power %s | weapons %s | scatter %s | debris %s | fire %s | auto %s", g.esik, g.guc, g.silah, g.savur, g.kirinti, g.yangin,
-		g.otomatik and "on" or "off")
+	return string.format("threshold %s | power %s | weapons %s | scatter %s | debris %s | fire %s | auto %s | crash messages %s", g.esik, g.guc, g.silah, g.savur, g.kirinti, g.yangin,
+		g.otomatik and "on" or "off", g.mesaj and "shown" or "hidden")
+end
+
+-- ?shw npc full: bos koltuklarin hepsi; <sayi>: rastgele o kadar koltuk (0: kaldir); half: rastgele koltuklar, toplamin yarisina kadar (en az bir); clear: NPC'leri kaldir
+function SILAH.npc_komut(kisi, tur)
+	local istenen = tur:match("^%d+$") and tonumber(tur)
+	if tur == "clear" or istenen == 0 then
+		return yaz(SILAH.npc_yaz(SILAH.npc_temizle()) .. " removed", kisi)
+	elseif tur ~= "full" and tur ~= "half" and not istenen then
+		return yaz("?shw npc full | half | <number> | clear", kisi)
+	end
+	local ben, ok = server.getPlayerCharacterID(kisi)
+	local id = ok and ben and kisinin_araci(ben)
+	if not id or not araclar[id] or araclar[id].kok.ek then id = yakin_arac(kisi) end
+	local a = id and araclar[id]
+	if not a then return yaz("No vehicle nearby; spawn one from the workbench first", kisi) end
+	if a.mesgul then return yaz("This vehicle is breaking apart right now, try again in a moment", kisi) end
+	local idler, var = { id }, { [id] = true }
+	for _, e in ipairs(not a.kok.ek and a.kok.grup or {}) do
+		if not var[e] and araclar[e] and yuklu[e] then idler[#idler + 1], var[e] = e, true end
+	end
+	local bos, toplam = {}, 0
+	for _, e in ipairs(idler) do
+		local bilgi = server.getVehicleComponents(e)
+		local liste, oturan = {}, {}
+		for _, k in pairs(bilgi and bilgi.components and bilgi.components.seats or {}) do
+			if k.pos then
+				toplam = toplam + 1
+				local kim = k.seated_id
+				if kim and kim > 0 and not SILAH.npc(kim) and kisinin_araci(kim) == e then oturan[kim] = true      -- dolu koltuk
+				else liste[#liste + 1] = k.pos end
+			end
+		end
+		for _, o in ipairs(icindekiler(e)) do                               -- koltugu listede gorunmeyen oyuncu: ona en yakin koltuk onundur
+			local m, var2 = server.getObjectPos(o.kim)
+			local en, sira
+			for i, p in ipairs(not oturan[o.kim] and var2 and liste or {}) do
+				local u = mesafe(m, (server.getVehiclePos(e, p.x, p.y, p.z)))
+				if not en or u < en then en, sira = u, i end
+			end
+			if sira then table.remove(liste, sira) end
+		end
+		for _, p in ipairs(liste) do bos[#bos + 1] = { a = e, kok = a.kok.oyuncu, x = p.x, y = p.y, z = p.z, bas = tik + 10 } end
+	end
+	if toplam == 0 then return yaz("This vehicle has no seats", kisi) end
+	if #bos == 0 then return yaz("There is no free seat in this vehicle", kisi) end
+	for _, e in ipairs(idler) do SILAH.npc_temizle(e) end                    -- komut tekrarlaninca bastan oturt
+	local n = istenen and math.min(#bos, istenen) or tur == "full" and #bos or math.min(#bos, math.max(1, math.floor(toplam / 2)))
+	for i = 1, n do
+		local j = math.random(i, #bos)
+		bos[i], bos[j] = bos[j], bos[i]
+		SILAH.npc_sira[#SILAH.npc_sira + 1] = bos[i]
+	end
+	yaz("Seating " .. SILAH.npc_yaz(n) .. " (" .. toplam .. (toplam == 1 and " seat)" or " seats)"), kisi)
 end
 
 function onCustomCommand(tam, kisi, yonetici, yetkili, komut, alt)
@@ -3264,12 +4205,14 @@ function onCustomCommand(tam, kisi, yonetici, yetkili, komut, alt)
 	alt = ESKI_ADLAR[alt] or alt
 	local kalan = tostring(tam):match("^%s*%S+%s+%S+%s+(.-)%s*$") or ""
 	local sayi = tonumber(kalan)
-	if alt == "status" then
+	if alt == "status" and kalan == "" then
+		yaz("Shatterworks 1.4 by NC", kisi)
 		yaz("Settings: " .. ayarlar(), kisi)
-		iste("/durum", function()
-			yaz("Shatterworks 1.3 by NC. Helper program connected, ready.", kisi)
+		yaz("All commands: ?shw help", kisi)
+		iste("/durum", function(a)
+			yaz("Helper program" .. (a and a[3] and " " .. a[3] or "") .. ": ACTIVE (connected, ready)", kisi)
 			yaz("Temporary files: " .. (sonda.dump and "the mod's dump folder" or "the vehicles folder (the dump folder did not work)"), kisi)
-		end, function(n) yaz(n, kisi) end)
+		end, function(n) yaz("Helper program: NOT ACTIVE. " .. n, kisi) end)
 	elseif alt == "pair" and kalan ~= "" then
 		gonder("/esles?kod=" .. kodla(kalan:sub(1, 20)), function(a)
 			if not tostring(a[3]):match("^%x+$") then return yaz("Pairing failed", kisi) end
@@ -3282,7 +4225,7 @@ function onCustomCommand(tam, kisi, yonetici, yetkili, komut, alt)
 	elseif alt == "drop" and kalan ~= "" then
 		local ad, metre = kalan:match("^(.-)%s+(%d+)$")
 		dogur(kisi, ad or kalan, math.min(500, tonumber(metre or 30)))
-	elseif alt == "explode" then
+	elseif alt == "explode" and (kalan == "" or sayi and sayi >= 0 and sayi < math.huge) then
 		local id = yakin_arac(kisi)
 		if not id then return yaz("No breakable vehicle nearby; spawn one from the workbench first", kisi) end
 		vur(id, math.min(200, sayi or 20), { 0, 0, 1 }, {})
@@ -3308,8 +4251,13 @@ function onCustomCommand(tam, kisi, yonetici, yetkili, komut, alt)
 	elseif alt == "auto" and (kalan == "on" or kalan == "off" or kalan == "ac" or kalan == "kapat") then
 		g_savedata.otomatik = kalan == "on" or kalan == "ac"
 		yaz("Workbench vehicles break apart: " .. (g_savedata.otomatik and "on" or "off"), kisi)
-	elseif alt == "clear" then
-		local n = 0
+	elseif (alt == "message" or alt == "messages") and (kalan:lower() == "show" or kalan:lower() == "hide") then
+		g_savedata.mesaj = kalan:lower() == "show"
+		yaz(g_savedata.mesaj and "Crash messages are shown" or "Crash messages are hidden (?shw message show brings them back)", kisi)
+	elseif alt == "npc" then
+		SILAH.npc_komut(kisi, kalan:lower())
+	elseif alt == "clear" and kalan == "" then          -- "clear npc" yazan araclarini kaybetmesin
+		local n, kisiler = 0, SILAH.npc_temizle()
 		local idler = {}
 		for id in pairs(g_savedata.idler) do idler[#idler + 1] = tonumber(id) end
 		for _, id in ipairs(idler) do
@@ -3326,9 +4274,8 @@ function onCustomCommand(tam, kisi, yonetici, yetkili, komut, alt)
 		vurma_sirasi, donusler, korunan = {}, {}, {}
 		inisler, ucanlar, kirinti_grup, kirinti_liste, cisimler, inenler, agirlar, bekletilen, yerler = {}, {}, {}, {}, {}, {}, {}, {}, {}
 		iste("/bosalt", function() end, function() end)
-		yaz(n .. " vehicles/pieces removed", kisi)
+		yaz(n .. " vehicles/pieces" .. (kisiler > 0 and " and " .. SILAH.npc_yaz(kisiler) or "") .. " removed", kisi)
 	else
-		yaz("?shw status | explode <force> | threshold <m/s> | power <0.2-4> | weapons <0-5> | scatter <0-3> | debris <0-5> | fire <0-3> | auto on/off | spawn <vehicle> | drop <vehicle> <meters> | clear | pair <code>", kisi)
-		yaz("Example: ?shw explode 30", kisi)
+		SILAH.yardim(kisi, alt)
 	end
 end
